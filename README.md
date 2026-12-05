@@ -1,178 +1,226 @@
-# PyDM 4.4 — high-speed, secure download manager
+# PyDM — the fast, safe download manager for Windows
 
-A download manager in the spirit of Internet Download Manager. It's built for raw speed and adds what IDM lacks:
+PyDM is a download manager in the spirit of Internet Download Manager, rebuilt for speed and
+safety, and it does a lot that IDM can't:
 
-- downloading from several mirrors at once
-- adaptive connection tuning
-- a full browser extension with a video grabber
-- a phone remote
-- smart bandwidth sharing
-- signed updates
-- security checks on everything it downloads
+- **Faster downloads:** up to 32 connections per file, tuned automatically, with several mirrors at once
+- **Videos from YouTube and 1,800+ sites:** up to 4K, MP3, or just the part you want
+- **Watch while it downloads:** jump anywhere in the video and PyDM fetches that part first
+- **Link X-ray:** hover a link in Chrome to see what's really behind it before you click
+- **Your phone as a remote:** share links to your PC from anywhere, and send files back with a QR code
+- **Wakes your PC to download** overnight, then puts it back to sleep
+- **Security checks on everything:** disguised programs, fake names, antivirus scan, signed updates
 
-## Install (Windows)
-Download **PyDM-Setup-x.y.exe** from [Releases](https://github.com/mahgob601/PyDM/releases/latest) and run it.
-- Installs for your account only, so no admin prompt (choose "all users" on the first page if you prefer).
-- ffmpeg is included, so HD video and MP3 work out of the box.
-- PyDM checks for updates on its own. Every update is signed, and the installer is verified before it runs.
-- Windows may say "Windows protected your PC" because the installer isn't code-signed yet: click **More info → Run anyway**.
+**[⬇ Download the latest version](https://github.com/mahgob601/PyDM/releases/latest)**
 
-## Run from source
-```
-pip install -r requirements.txt      # PySide6 + optional extras (yt-dlp, cryptography, psutil, qrcode)
-python run.py                        # or: python -m pydm   (--hidden = start in tray)
-```
-Install **ffmpeg** too (ffmpeg.org, or `winget install ffmpeg`) for HD video, MP3 and some streams.
+---
 
-Terminal mode:
+## Contents
+- [Install](#install)
+- [Connect your browser](#connect-your-browser)
+- [Features](#features)
+- [Phone setup](#phone-setup)
+- [Wake to download](#wake-to-download)
+- [Security](#security)
+- [Speed](#speed)
+- [Command line](#command-line)
+- [For developers](#for-developers)
+- [What's new](#whats-new)
+
+## Install
+1. Download **PyDM-Setup-x.y.exe** from [Releases](https://github.com/mahgob601/PyDM/releases/latest) and run it.
+2. Windows may show "Windows protected your PC" because the installer isn't code-signed yet. Click **More info → Run anyway**.
+
+What you get:
+- **No admin rights needed:** PyDM installs for your account. Choose "all users" on the first page if you prefer.
+- **Video works out of the box:** ffmpeg (HD video, MP3) and Deno (needed for YouTube) are included.
+- **Start with Windows:** optional, in the tray, so browser downloads are always caught.
+- **Automatic, signed updates:** PyDM checks for them on its own, and you can use Settings → Updates → **Update now**. Every update is signed, and the installer is verified before it runs.
+- **Clean uninstall:** you choose whether to keep your settings and history.
+
+## Connect your browser
+**Chrome, Edge or Brave**
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Click **Load unpacked** and choose the `browser-extension` folder. (Start menu → **PyDM browser extension (folder)** opens it.)
+3. PyDM asks you once to approve the extension.
+
+**Firefox:** load the `browser-extension-firefox` folder from `about:debugging` → This Firefox → Load Temporary Add-on.
+
+After PyDM updates, open `chrome://extensions` and click the reload ↻ button on PyDM so the extension updates too.
+
+## Features
+
+### ⚡ Speed and reliability
+- **Auto-tuned connections:** up to 32 per file. PyDM adds connections while the speed keeps rising and stops when it doesn't.
+- **Work stealing:** a connection that finishes early takes over from the slowest one, so there's no slow last 5%.
+- **Several mirrors at once:** more connections go to the faster servers.
+- **Struggling servers:** silent or slow connections are replaced in about 2 seconds. If every connection stalls, PyDM reconnects after 10 seconds, and if a server keeps punishing parallel connections, it continues with one, like a browser would.
+- **Remembers each server's connection limit.**
+- **Resumes after anything:** a crash, a restart, a Wi-Fi drop, or a link that expired (paste the new one).
+- **Automatic retry:** network errors are retried with growing waits, and progress is never lost.
+- **Bandwidth:** global and per-download speed limits, and time rules such as "1 MB/s on weekdays 9–5". PyDM gives way when another app (a call, streaming) needs the connection, and goes quiet during full-screen games or presentations.
+- **Disk full:** reported clearly, and you can resume after freeing space.
+
+### 🎬 Video
+- **YouTube and 1,800+ sites** through yt-dlp, with a quality picker (4K … 360p, audio only, MP3).
+- **HD video and audio** are downloaded in parallel and merged without re-encoding.
+- **Streams:** HLS (.m3u8, including AES-encrypted, fMP4 and separate audio tracks) and DASH (.mpd).
+- **Expired video links** are refreshed automatically partway through a download.
+- **Only part of a video:** "from 12:30 to 15:00", with a fast cut on keyframes or an exact cut.
+- **Instant preview:** play a video or song while it downloads, in your browser or in VLC (for MKV and the like). Jump anywhere and PyDM fetches that part first.
+- DRM-protected content is refused.
+
+### 🌐 Browser extension
+- **Catches downloads automatically** using the browser's real file name, type and size, so links like `/download?id=123` work too. Cookies and the referrer are passed along, so downloads that need you to be signed in work.
+- **Your rules:** a minimum size, which file types to catch, sites to never or always catch on, and "let the browser handle it for 5 minutes".
+- **Link X-ray:** hover a file link to see its real name, size and type, what the file actually is, a safety verdict and how long it would take. Hold **Alt** to check any link.
+- **Video button** over players on any page, and a counter on the toolbar icon for videos found.
+- **Popup:** connection status, videos on the page, and a link grabber with type filters.
+- **Right-click menu:** download a link, a media file, the page's video, or every link.
+- **Never gets in the way:** if PyDM isn't running, the browser downloads normally, and private windows are never caught.
+
+### 📱 Phone
+- **Phone remote:** see, pause, resume and add downloads from your phone over Wi-Fi, logging in with a QR code.
+- **Share links to your PC from anywhere:** in YouTube, Chrome or any app, tap Share → ntfy, and your PC starts the download and confirms it. It works on mobile data too.
+- **Send files to your phone:** a finished file gets a QR code. Scan it and the file downloads straight to your phone over Wi-Fi.
+- **Notifications:** through the free ntfy app, when downloads finish, fail or are flagged as threats.
+
+### 🗂 Organizing
+- **Queue:** move downloads up or down, and limit how many run at once.
+- **Batch downloads** from patterns such as `file[001-150].jpg`.
+- **Site grabber:** finds every file on a page (and pages it links to), with filters.
+- **Automatic categories:** Video, Music, Documents, Compressed, Programs.
+- **History and statistics:** a daily chart, top sites, your fastest download and threats caught. PyDM also warns when you already have a file.
+- **Automatic checksums:** finds the publisher's `SHA256SUMS` or `.sha256` file and verifies against it.
+- **After a download:** extract archives safely, or run a command. PyDM can also quit when the whole queue is done.
+- **Scheduler:** start and pause times, and wake the PC from sleep.
+- **FTP/FTPS** with several connections and resume, plus proxies and custom headers.
+
+## Phone setup
+**Phone remote (same Wi-Fi)**
+1. Settings → **Remote & phone** → turn on **Enable remote control** and **Allow phones on my Wi-Fi** → **Save changes**.
+2. Click **Allow through Windows Firewall**. Windows asks for permission once, and the rule only lets in devices on your own network.
+3. Scan the QR code with your phone.
+
+**Share links from your phone, from anywhere**
+1. Install **ntfy** on your phone (Android).
+2. Settings → Remote & phone → turn on **Send links from my phone to PyDM**, then subscribe to the topic it shows in ntfy (or scan its code).
+3. In any app: **Share → ntfy → that topic**.
+
+**Send a file to your phone:** select a finished download → **Send to phone** → scan the QR code.
+The link works for 24 hours, for that one file, on your Wi-Fi only.
+
+## Wake to download
+1. Settings → **Scheduler** → turn on the scheduler, set a start time, and turn on **Wake my PC from sleep to start**.
+2. If the page says Windows blocks wake timers, click **Allow wake timers**.
+3. Put the PC to **sleep** (not shut down).
+
+The PC wakes about 45 seconds before the start time and downloads the queue. When it's done, PyDM
+shows a 90-second notice and puts the PC back to sleep, unless you touch the mouse or keyboard, in
+which case it stays awake. Laptops should stay plugged in with the lid open.
+
+## Security
+**Before and after each download**
+- Programs disguised as documents are caught by reading the file's first bytes. Link X-ray catches them before you even click.
+- Double extensions (`report.pdf.exe`, `report.pdf      .exe`) and hidden right-to-left characters (`invoice‮fdp.exe`) are flagged.
+- Microsoft Defender (or ClamAV) scans each download, and an optional VirusTotal lookup checks its fingerprint. A virus that's blocked is never re-downloaded.
+- Downloaded files get Windows' "this came from the internet" mark, and archives are extracted safely (no zip bombs, no files escaping their folder).
+- HTTPS is enforced: TLS 1.2+, certificate checks always on, and secure-to-insecure redirects blocked.
+
+**Around PyDM itself**
+- Each browser extension must be approved once. Web pages can't talk to PyDM.
+- The phone remote uses a 256-bit secret, locks out repeated wrong attempts, and sets strict security headers. File links are signed and expire.
+- Updates must carry an Ed25519 signature and match the signed SHA-256.
+- Cookies and secret headers are never written to disk, and the diagnostic log blanks tokens and passwords.
+
+## Speed
+100 MB file against a test server that simulates real-world conditions, compared with a plain multi-connection downloader (v2):
+
+| Scenario | Plain (v2) | PyDM |
+|---|---|---|
+| Server caps each connection at 1 MB/s (typical CDN) | 7.6 MB/s | **17.6 MB/s** (2.3×) |
+| Flaky server: 25 % of connections stall | 5.1–5.4 MB/s | **12.9–15.3 MB/s** (~2.7×) |
+| Server rejects more than 12 connections | 7.6 MB/s | **10.0 MB/s** (learns the limit) |
+| Two mirrors, each capped at 6 MB/s | 5.8 MB/s | **11.6 MB/s** (2×) |
+
+How PyDM does it:
+- Connections are kept alive and reused, so there's no repeated TCP/TLS handshake.
+- Work is stolen from whichever piece will take *longest* to finish.
+- Slow connections are re-dialled.
+- Data is read into preallocated buffers and written with positional writes; on Windows each connection gets its own file handle.
+- Sockets use 4 MB receive buffers.
+- A global connection budget keeps your router happy.
+
+## Command line
 ```
-python -m pydm --cli URL                         # auto-tuned connections
-python -m pydm --cli URL -m MIRROR1 -m MIRROR2   # several servers at once
-python -m pydm --cli https://youtu.be/… --video -q 1080
-python -m pydm --cli https://…/master.m3u8 -n talk.mp4
-python -m pydm --cli ftp://user:pass@host/file.iso -x --checksum sha256:<hash>
+PyDM.exe --cli URL                                  # auto-tuned connections
+PyDM.exe --cli URL -m MIRROR1 -m MIRROR2            # several servers at once
+PyDM.exe --cli https://youtu.be/… --video -q 1080   # a video, up to 1080p
+PyDM.exe --cli https://youtu.be/… --from 12:30 --to 15:00   # only that part
+PyDM.exe --cli https://…/master.m3u8 -n talk.mp4    # a stream
+PyDM.exe --cli ftp://user:pass@host/file.iso -x --checksum sha256:<hash>
 ```
-## Build the Windows installer
+From source, use `python -m pydm` instead of `PyDM.exe`.
+
+## For developers
+**Run from source**
 ```
-powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1     # PyDM.exe + ffmpeg + Inno Setup
-powershell -ExecutionPolicy Bypass -File tools\smoke_installer.ps1   # install, run, self-update, uninstall
+pip install -r requirements.txt
+python run.py                 # or: python -m pydm   (--hidden = start in the tray)
+```
+Install ffmpeg as well (`winget install ffmpeg`) for HD video and MP3.
+
+**Build the Windows installer**
+```
+powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1     # PyDM.exe + ffmpeg + Deno + Inno Setup
+powershell -ExecutionPolicy Bypass -File tools\smoke_installer.ps1   # install, run, update, uninstall
 ```
 Output: `build\installer\PyDM-Setup-<version>.exe`.
 
-## Publishing a release
-1. Bump `VERSION` in `pydm/core/util.py`, commit, push.
-2. GitHub → **Actions → release → Run workflow**, tick **publish** (or push a tag `v<version>`).
+**Publish a release**
+1. Bump `VERSION` in `pydm/core/util.py`, commit and push.
+2. GitHub → **Actions → release → Run workflow**, and tick **Publish**. Leave it unticked for a dry run.
 
-`.github/workflows/release.yml` then builds on GitHub's Windows machines, runs the installer smoke
-test, signs `latest.json` with the `RELEASE_SIGNING_KEY` secret (it must match `PUBLIC_KEY` in
-`pydm/release.py`), publishes the release and checks the live update feed. Leave **publish** unticked for a dry run.
+The workflow does the rest on GitHub's Windows machines:
+- builds PyDM.exe and the installer;
+- installs it and runs the smoke test (download, YouTube, firewall rule, wake timer, self-update, uninstall);
+- signs `latest.json` with the `RELEASE_SIGNING_KEY` secret, which must match `PUBLIC_KEY` in `pydm/release.py`;
+- publishes the release and checks the live update feed.
 
-## Speed: measured, v2 vs v3
-Same 100 MB file and same machine, against a test server that simulates real-world conditions.
+**Tests**
+```
+python tests/run_all.py                          # everything
+python tests/run_all.py --suites core,preview    # a selection
+```
+132 automated checks, all run against local test servers that imitate real-world trouble: slow and capped CDNs, servers that refuse extra connections or go silent, flaky mirrors, encrypted streams, malicious archives and file names. The `extension` suite drives a real Chrome with the extension loaded. The `windows` suite covers Defender, the Mark-of-the-Web, file preallocation, hostile file names and sleep prevention. Each release also runs the installer smoke test on a clean Windows machine.
 
-| Scenario | v2 | v3 |
-|---|---|---|
-| Server caps each connection at 1 MB/s (typical CDN) | 7.6 MB/s | **17.6 MB/s** (2.3×) |
-| Flaky server — 25 % of connections stall at 150 KB/s | 5.1–5.4 MB/s | **12.9–15.3 MB/s** (~2.7×) |
-| Same flaky server, both fixed at 8 connections | 5.1–5.4 MB/s | **7.1–10.2 MB/s** |
-| Server rejects more than 12 connections | 7.6 MB/s (5.8 with 24 conns) | **10.0 MB/s** (learned the limit) |
-| Two mirrors, each capped at 6 MB/s | 5.8 MB/s | **11.6 MB/s** (2×) |
-| Raw throughput (no limits, localhost) | 380 MB/s | **540 MB/s** |
+**Diagnostics:** `%USERPROFILE%\.pydm\logs\pydm.log`, or Settings → Updates → **Copy diagnostics**.
 
-How v3 gets there:
-- **Auto-tuned connections.** It starts with 8 and doubles every 1.5 s while throughput keeps rising, then settles. If the server pushes back (429/503), it backs off and remembers that server's limit for next time.
-- **Keep-alive workers.** Each connection is reused for every piece it downloads, so there's no repeated TCP/TLS handshake.
-- **Time-based work stealing.** A free connection takes over work from whichever piece will take *longest* to finish, not merely the largest one. A stuck connection hands most of its remaining bytes to a fast one.
-- **Slow-connection replacement.** A connection running below 30 % of the median gets re-dialled, which often lands it on a faster server node.
-- **Multi-source downloads.** The same file comes from several mirrors at once, with more connections going to the faster ones. Each mirror is checked for an identical size first.
-- **Fast data path.** Data is read straight into preallocated buffers and written with positional writes (`pwrite`). Sockets use 4 MB receive buffers.
-- **Windows file allocation.** Files are created as NTFS sparse files, so jumping ahead in a big file never stalls on zero-filling.
-- **Connection budget.** A global limit (128 by default) keeps many simultaneous downloads from overwhelming your router.
+## What's new
+**4.4**
+- Link X-ray in Chrome
+- Wake to download
+- Send files to your phone
+- Instant preview
+- Share links from your phone
+- Download only part of a video
+- Stalled servers handled better (back off to one connection)
+- Remote status in Settings, an Update now button, and a diagnostic log
 
-## New in 4.4
-- **Link X-ray.** Hover a file link in Chrome to see its real name, size and type, what the bytes
-  actually are (an .exe disguised as a PDF is caught before you click), a safety verdict, and how
-  long it would take with PyDM. Hold **Alt** to check any link. PyDM reads only the first 4 KB
-  and never probes your local network.
-- **Wake to download.** Put the PC to sleep with a queue scheduled. It wakes itself before the
-  start time, downloads everything, then goes back to sleep, unless someone starts using it.
-  Settings → Scheduler (Windows; checks that the power plan allows wake timers).
-- **Send to phone.** Any finished file gets a QR code. Scan it and the file downloads straight to
-  your phone over Wi-Fi: no app, no cloud, no mobile data. The link is signed, works for 24 hours
-  and covers only that file. The phone remote also has **Save to phone** buttons.
+**4.2**
+- YouTube works again (Deno bundled)
+- Silent connections are replaced in seconds
+- Phone remote reachable through Windows Firewall
 
-## New in 4.3
-- **Instant preview.** Watch or listen while a file downloads. Jump anywhere and PyDM fetches that
-  part first (about 0.4 s in tests, even when only 3 MB of 100 MB were downloaded). Plays in your
-  browser, or in VLC for formats browsers can't play.
-- **Send links from your phone, from anywhere.** In any app tap Share → ntfy → your private inbox
-  topic, and your PC starts the download and confirms back. Video pages get the best quality up
-  to 1080p. No port forwarding or Wi-Fi needed.
-- **Download only part of a video.** "From 12:30 to 15:00" in the video window, or
-  `--from 12:30 --to 15:00` on the command line. Only that part is downloaded. Exact cut is optional.
-- **Tougher with bad servers.** Silent connections are replaced in ~2 s. If a server keeps going
-  quiet with several connections, PyDM continues with one, like a browser.
-- **Diagnostics.** A log of what servers answered (secrets redacted), plus Settings → Updates →
-  Copy diagnostics.
-- Settings shows whether the phone remote is running, and has an **Update now** button.
+**4.1**
+- Windows installer
+- Signed automatic updates
 
-## New in v4
-**Browser extension (Chrome, Edge, Brave; Firefox: rename `manifest.firefox.json` → `manifest.json`)**
-- **Catching downloads:** it uses the browser's real file name, type and size, so links like `/download?id=123` are caught too. Cookies, referrer and size are passed along so logged-in downloads work, and Chrome's own copy is cancelled.
-- **Your rules:** a minimum file size, which file types to catch, sites to never catch on, sites to always catch on, and "let the browser handle downloads for 5 minutes".
-- **Video detection:** a counter on the toolbar icon, plus a "Download video" button over players on any page.
-- **Popup:** connection status, the videos found on the page, and a grab-links tool with type filters and checkboxes.
-- **Context menus:** download a link, a media file, the page's video, or all links.
-- **Fallbacks and privacy:** if PyDM isn't running, the browser downloads normally. Downloads from private windows are never caught.
+**4.0**
+- Browser extension
+- Video downloader
+- Site grabber
+- Phone remote and notifications
+- History and statistics
+- FTP
 
-**Video downloader**
-- **Sites:** YouTube and 1,800+ other sites through yt-dlp, with a quality picker (1080p, 720p, … audio only, MP3).
-- **Speed:** HD video and audio are fetched in parallel with PyDM's own fast engine and merged with ffmpeg, without re-encoding.
-- **HLS streams (.m3u8):** segments download in parallel over kept-alive connections. AES-128 encrypted streams, fMP4 and separate audio tracks are supported, and you can pick the quality.
-- **DASH streams (.mpd):** handled through yt-dlp.
-- **Expired links:** when a video link expires partway through, PyDM fetches a fresh one and continues.
-- **Protected content:** DRM-protected and live streams are refused.
-
-**Site grabber:** scans a page, and optionally pages it links to (up to 3 levels, same site only), for files. You can filter by type, extension or regex. Files you already have are unticked.
-
-**Automatic checksum lookup:** finds `SHA256SUMS`, `file.sha256`, `.md5` and similar files on the same server and verifies against them automatically. A mismatch is flagged as a threat.
-
-**Smart bandwidth**
-- **Time rules:** e.g. 1 MB/s on weekdays 09:00–17:00. Rules can cross midnight.
-- **Gives way to other apps:** slows down when another app (a call, streaming) needs the connection.
-- **Quiet mode:** runs at reduced speed during full-screen games or presentations (Windows).
-
-**Phone remote and notifications**
-- **Remote control:** a web app protected by a secret link; scan its QR code from Settings. You can add, pause, resume and remove downloads.
-- **Notifications:** push notifications through the free **ntfy** app when a download finishes, fails or is flagged as a threat.
-- **Security:** a 256-bit access token, a lockout after repeated wrong tokens, a strict Content Security Policy, and no CORS.
-
-**History and statistics:** today, the last week and all time. A daily chart, top sites, your fastest download and threats caught. History is searchable, and PyDM warns when you download a file you already have (matched by link or by its SHA-256 fingerprint).
-
-**FTP / FTPS** with multiple connections and resume. Logins are given in the link.
-
-**Signed auto-updates:** the update manifest must carry an Ed25519 signature, and the installer must match the signed SHA-256 before it's offered. `tools/sign_release.py` creates your key and signs releases. Put the URL and public key in `pydm/release.py`.
-
-## Features from v3
-- **Automatic retry.** Network drops, timeouts and 5xx errors are retried with growing waits (10 s → 5 min), and your progress is kept.
-- **Streaming order.** Downloads from the start of the file first, so you can preview media early.
-- **Safe auto-extract.** Handles zip and tar, plus 7z/rar if 7-Zip is installed. It blocks path traversal, symlinks and zip bombs, never extracts files flagged as threats, and applies Mark-of-the-Web to extracted files.
-- **Post-download command.** Runs a command after each download with `{path} {folder} {name} {url}`, never through a shell.
-- **Keeps the computer awake** while downloading (Windows, macOS and systemd Linux).
-- **Integrity checks.** `If-Range` stops a file that changed on the server from being stitched together, and every server response is checked to match the exact bytes requested.
-- **Expired links.** Paste a new address and PyDM continues the same download, after verifying it's the same file.
-- Other features:
-  - batch downloads with patterns (`file[001-150].jpg`)
-  - a scheduler with time windows
-  - checksums
-  - per-download speed limits
-  - proxies (including authentication)
-  - custom headers
-  - learned server limits you can reset
-- **Disk-full handling.** A full disk is reported clearly and the download can be resumed after you free space.
-
-## Security (from v2)
-Download security:
-- disguised-executable detection by magic bytes
-- double-extension and hidden right-to-left-character detection
-- HTTPS→HTTP redirect blocking
-- TLS 1.2+ with certificate checking always on
-- Microsoft Defender / ClamAV scanning
-- optional VirusTotal hash lookup
-- warnings before opening risky files
-
-Browser and privacy protections:
-- approval required for each browser extension before it can send downloads
-- protection against DNS rebinding
-- cookies and secret headers are never written to disk
-
-## Browser integration (Chrome / Edge / Brave)
-1. Open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and choose the `browser-extension` folder in PyDM's install folder (Start menu → "PyDM browser extension (folder)"), or `extension` when running from source.
-2. Right-click a link and choose **Download with PyDM**, or let it catch downloads automatically.
-3. Approve the extension once when PyDM asks.
-
-## How it was tested
-- **Browser extension, real Chrome (23/23 passed):** catching, pairing, cookies, size and site rules, video detection, the video button, the popup and link grabber, context menus, the offline fallback, and blocking ordinary websites from talking to PyDM.
-- **Features (37/37 passed):** FTP (multi-connection, logins, resume), checksum lookup, duplicates and history, the page grabber, bandwidth rules, remote control (login, lockout, security headers), signed updates (tampered manifest and wrong key both refused), ntfy, and the extension endpoints.
-- **Video, checked with ffprobe:** plain, AES (explicit and implicit IV), fMP4 and master+audio HLS; DASH; YouTube-style separate video+audio merged; MP3; DRM refused; and pause → app restart → resume.
-- **Engine:** mirrors, auto-tuning, slow-connection replacement, auto-retry while a server is down, If-Range change detection, and safe extraction that blocked a zip-slip attack.
