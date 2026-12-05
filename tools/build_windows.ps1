@@ -87,9 +87,15 @@ if (-not (Test-Path (Join-Path $wh "whisper-cli.exe"))) {
     New-Item -ItemType Directory -Force $wh | Out-Null
     $hdr = @{ "User-Agent" = "pydm-build"; "Accept" = "application/vnd.github+json" }
     if ($env:GITHUB_TOKEN) { $hdr["Authorization"] = "Bearer $env:GITHUB_TOKEN" }
-    $rel = Invoke-RestMethod "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest" -Headers $hdr
-    $asset = $rel.assets | Where-Object { $_.name -eq "whisper-bin-x64.zip" } | Select-Object -First 1
-    if (-not $asset) { throw "no whisper-bin-x64.zip in whisper.cpp $($rel.tag_name)" }
+    # newest stable release that actually carries the Windows build (some ship without assets)
+    $rels = Invoke-RestMethod "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=20" -Headers $hdr
+    $rel = $null; $asset = $null
+    foreach ($r in $rels) {
+        if ($r.draft -or $r.prerelease) { continue }
+        $a = $r.assets | Where-Object { $_.name -eq "whisper-bin-x64.zip" -and $_.digest } | Select-Object -First 1
+        if ($a) { $rel = $r; $asset = $a; break }
+    }
+    if (-not $asset) { throw "no whisper.cpp release with a verifiable whisper-bin-x64.zip" }
     if (-not ("$($asset.digest)" -match "^sha256:([0-9a-f]{64})$")) { throw "no published digest for whisper-bin-x64.zip" }
     $want = $Matches[1]
     $zip = Join-Path $build "whisper.zip"
