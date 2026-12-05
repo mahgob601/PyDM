@@ -230,6 +230,9 @@ python tests/run_all.py --suites core,preview    # a selection
 **Diagnostics:** `%USERPROFILE%\.pydm\logs\pydm.log`, or Settings → Updates → **Copy diagnostics**.
 
 ## What's new
+**4.5.1**
+- YouTube videos with several audio tracks download in their original language (not an auto-dubbed one), and you can pick another language in the Video window
+
 **4.5**
 - Search inside your videos (offline speech-to-text, jump to the second)
 - Lecture to PDF of the slides

@@ -113,6 +113,37 @@ def _ydl_opts(headers=None, cookies=None, log=None):
     return opts
 
 
+def _is_original(f):
+    """The track in the language the video was made in (YouTube adds auto-dubbed tracks)."""
+    note = (f.get("format_note") or "").lower()
+    pref = f.get("language_preference")
+    return "original" in note or (isinstance(pref, (int, float)) and pref >= 10)
+
+
+def lang_name(f):
+    """'Arabic (Egypt) original (default), medium' -> 'Arabic (Egypt)'."""
+    note = (f.get("note") or "").split(",")[0]
+    for w in ("original", "(default)", "default"):
+        note = note.replace(w, "")
+    note = " ".join(note.split())
+    if note and not re.fullmatch(r"[\d.]+[kKmM]?(bps)?|low|medium|high|ultralow|tiny", note):
+        return note
+    return f.get("lang") or "Unknown"
+
+
+def audio_languages(info):
+    """[(code, name, original)] for videos with more than one audio language; original first."""
+    seen = {}
+    for f in info["formats"]:
+        if _has_audio(f) and not _has_video(f) and f.get("lang"):
+            code = f["lang"]
+            name, orig = seen.get(code, (lang_name(f), False))
+            seen[code] = (name, orig or f.get("original"))
+    if len(seen) < 2:
+        return []
+    return sorted(((c, n, o) for c, (n, o) in seen.items()), key=lambda x: (not x[2], x[1]))
+
+
 def resolve(page_url, headers=None, cookies=None):
     """Run yt-dlp extraction. Returns a normalized info dict."""
     try:
@@ -158,7 +189,9 @@ def resolve(page_url, headers=None, cookies=None):
             "acodec": acodec, "tbr": f.get("tbr") or 0,
             "size": f.get("filesize") or f.get("filesize_approx"),
             "url": f["url"], "protocol": proto, "headers": f.get("http_headers") or {},
-            "note": f.get("format_note") or ""})
+            "note": f.get("format_note") or "",
+            "lang": f.get("language") or "", "lang_pref": f.get("language_preference"),
+            "original": _is_original(f)})
     if not formats:
         if "youtube" in (info.get("extractor_key") or info.get("extractor") or "").lower() \
                 and js_runtime()[0] is None:
@@ -194,14 +227,23 @@ def _has_audio(f):
     return f["acodec"] != "none"
 
 
-def choices(info, have_ffmpeg=True):
+def choices(info, have_ffmpeg=True, lang=None):
     """Build user-facing quality options, best first.
 
+    Audio is the video's original language unless `lang` picks another track (YouTube adds
+    auto-dubbed tracks, often with a higher bitrate than the original).
     Each option: label, kind ('single' | 'merge' | 'audio'), video, audio, container, size."""
     fmts = info["formats"]
     progressive = [f for f in fmts if _has_video(f) and _has_audio(f)]
     video_only = [f for f in fmts if _has_video(f) and not _has_audio(f)]
     audio_only = [f for f in fmts if _has_audio(f) and not _has_video(f)]
+    if lang and any(a.get("lang") == lang for a in audio_only):
+        audio_only = [a for a in audio_only if a.get("lang") == lang]
+    elif any(a.get("original") for a in audio_only):
+        audio_only = [a for a in audio_only if a.get("original")]
+    elif any(a.get("lang") for a in audio_only):          # no "original" mark: best-ranked one
+        top = max((a.get("lang_pref") or 0) for a in audio_only)
+        audio_only = [a for a in audio_only if (a.get("lang_pref") or 0) == top]
     unknown = [f for f in fmts if f["vcodec"] == "none" and f["acodec"] == "none"
                and f["ext"] in ("mp4", "webm", "mkv", "mov", "m3u8", "flv")]
     progressive += unknown            # generic pages often don't report codecs

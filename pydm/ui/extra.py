@@ -6,7 +6,7 @@ import urllib.parse
 
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath
-from PySide6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QComboBox, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget, QAbstractItemView)
@@ -70,6 +70,15 @@ class VideoDialog(Dialog):
         self.list.setMinimumHeight(220)
         self.list.itemDoubleClicked.connect(lambda _i: self.submit(True))
         self.root.addWidget(self.list)
+        lrow = QHBoxLayout()
+        self.lang_label = QLabel("Audio language")
+        self.lang = QComboBox()
+        self.lang.currentIndexChanged.connect(self._relang)
+        lrow.addWidget(self.lang_label)
+        lrow.addWidget(self.lang, 1)
+        self.root.addLayout(lrow)
+        self.lang_label.hide()
+        self.lang.hide()
         self.root.addWidget(field_label("FILE NAME"))
         self.name = QLineEdit(title or "")
         self.name.setPlaceholderText("Uses the video title")
@@ -179,6 +188,31 @@ class VideoDialog(Dialog):
         if token != self._token:
             return
         found, notes = result
+        info = next((f["info"] for f in found if f["src"] == "site"), None)
+        langs = media.audio_languages(info) if info else []
+        self.lang.blockSignals(True)
+        self.lang.clear()
+        for code, name, orig in langs:
+            self.lang.addItem(f"{name}  — original" if orig else f"{name}  (dubbed)", code)
+        self.lang.blockSignals(False)
+        self.lang.setVisible(bool(langs))
+        self.lang_label.setVisible(bool(langs))
+        self._show(found, notes)
+
+    def _relang(self, *_):
+        """Another audio track picked: rebuild the site's options with it."""
+        info = next((f["info"] for f in self.options if f["src"] == "site"), None)
+        if not info:
+            return
+        have_ff = bool(media.ffmpeg_path(self.m.settings))
+        site = [{"src": "site", "label": o["label"], "option": o, "info": info,
+                 "size": o.get("size"), "container": o["container"], "title": info["title"]}
+                for o in media.choices(info, have_ff, self.lang.currentData())]
+        row = self.list.currentRow()
+        self._show(site + [f for f in self.options if f["src"] != "site"], [])
+        self.list.setCurrentRow(max(0, min(row, self.list.count() - 1)))
+
+    def _show(self, found, notes):
         self.options = found
         self.list.clear()
         src_names = {"site": "Website", "stream": "Stream", "file": "File"}

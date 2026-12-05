@@ -1097,6 +1097,27 @@ def suite_media(t):
     t.wait(m, d)
     pr = t.probe(d.path) if d.status == "Completed" else None
     t.check("MP3 conversion", pr and pr[1] == ["audio"] and d.path.endswith(".mp3"), d.error)
+    # YouTube adds auto-dubbed audio tracks, often at a higher bitrate than the original
+    def atrack(i, lang, tbr, note, pref):
+        return {"id": i, "ext": "m4a", "height": None, "fps": None, "vcodec": "none",
+                "acodec": "mp4a", "tbr": tbr, "size": None, "url": V + i, "protocol": "https",
+                "headers": {}, "note": note, "lang": lang, "lang_pref": pref,
+                "original": "original" in note}
+    dub = {"title": "dub", "formats": [syn["formats"][0],
+           atrack("140-ar", "ar", 160, "Arabic (Egypt), medium", -1),
+           atrack("140-en", "en", 129, "English (United States) original (default), medium", 10),
+           atrack("140-fr", "fr", 170, "French (France), medium", -1)]}
+    picked = {o["kind"]: o["audio"]["id"] for o in media.choices(dub)}
+    t.check("video audio: the original language, not a higher-bitrate dub",
+            picked.get("merge") == "140-en" and picked.get("audio") == "140-en", picked)
+    langs = media.audio_languages(dub)
+    t.check("audio languages listed, original first", [c for c, _, _ in langs] ==
+            ["en", "ar", "fr"] and langs[0][1] == "English (United States)" and langs[0][2],
+            langs)
+    t.check("you can pick a dubbed track instead", all(
+        o["audio"]["id"] == "140-ar" for o in media.choices(dub, lang="ar") if o["audio"]))
+    t.check("single-language videos unchanged", media.audio_languages(syn) == [] and
+            media.choices(syn)[0]["audio"]["id"] == "140")
     info = media.resolve(V + "dash/manifest.mpd")
     opts = media.choices(info)
     d = m.add_media(info, opts[0])
