@@ -895,6 +895,24 @@ class SettingsDialog(QDialog):
         self.window_only = self._toggle(lay, "Only download inside this time window",
                                         s["scheduler_window_only"])
         lay.addWidget(hint("When on, new queued downloads wait until the start time."))
+        lay.addSpacing(6)
+        self.wake = self._toggle(lay, "Wake my PC from sleep to start (put it to sleep, not "
+                                      "off)", s["scheduler_wake"])
+        self.sleep_after = self._toggle(lay, "Put it back to sleep when the downloads finish",
+                                        s["scheduler_sleep_after"])
+        self.wake_state = QLabel("")
+        self.wake_state.setWordWrap(True)
+        self.wake_fix = button("Allow wake timers", None, "power")
+        self.wake_fix.clicked.connect(self._allow_wake)
+        wrow = QHBoxLayout()
+        wrow.addWidget(self.wake_state, 1)
+        wrow.addWidget(self.wake_fix)
+        lay.addLayout(wrow)
+        lay.addWidget(hint("Only if nobody uses the PC after it wakes: touching the mouse or "
+                           "keyboard keeps it awake. Laptops: keep it plugged in and the lid "
+                           "open — many laptops won't wake with the lid closed or on battery."))
+        self.wake.toggled.connect(self._wake_status)
+        self._wake_status()
         lay.addWidget(field_label("WHEN THE QUEUE FINISHES"))
         self.queue_done = QComboBox()
         self.queue_done.addItems(["Do nothing", "Quit PyDM"])
@@ -1226,6 +1244,35 @@ class SettingsDialog(QDialog):
         except Exception as e:  # noqa: BLE001
             self.upd_state.setText(f"Couldn't check: {describe_error(e)}")
 
+    def _wake_status(self, *_):
+        from ..core import power
+        self.sleep_after.setEnabled(self.wake.isChecked())
+        if not power.is_windows():
+            self.wake_state.setText("Waking from sleep works on Windows.")
+            self.wake_state.setStyleSheet(f"color: {C['muted']};")
+            self.wake_fix.hide()
+            return
+        st = power.wake_timers_state()
+        ac, dc = st.get("ac"), st.get("dc")
+        if ac == 1:
+            txt = ("✓ Windows allows wake timers" +
+                   ("" if dc == 1 else " when plugged in (not on battery)") + ".")
+            col, fix = C["success"], False
+        elif ac is None:
+            txt, col, fix = "Couldn't read the power plan's wake-timer setting.", C["muted"], False
+        else:
+            txt = ("Windows blocks wake timers in your power plan, so the PC won't wake up "
+                   "by itself.")
+            col, fix = C["warn"], True
+        self.wake_state.setText(txt)
+        self.wake_state.setStyleSheet(f"color: {col};")
+        self.wake_fix.setVisible(fix and self.wake.isChecked())
+
+    def _allow_wake(self):
+        from ..core import power
+        power.allow_wake_timers()
+        QTimer.singleShot(4000, self._wake_status)
+
     def _update_now(self):
         self.parent().start_update(self._man)
         self.upd_now.hide()
@@ -1257,6 +1304,8 @@ class SettingsDialog(QDialog):
             "replace_slow_connections": self.slow.isChecked(),
             "auto_retry": self.retry.isChecked(), "auto_retry_limit": self.retry_limit.value(),
             "prevent_sleep": self.nosleep.isChecked(),
+            "scheduler_wake": self.wake.isChecked(),
+            "scheduler_sleep_after": self.sleep_after.isChecked(),
             "extract_archives": self.extract_def.isChecked(),
             "delete_archive_after_extract": self.del_archive.isChecked(),
             "post_command": self.post.text().strip(),

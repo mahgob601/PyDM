@@ -91,6 +91,8 @@ DEFAULT_SETTINGS = {
     "scheduler_start": "02:00",
     "scheduler_stop": "08:00",
     "scheduler_window_only": False,
+    "scheduler_wake": False,         # wake the PC from sleep for the start time (Windows)
+    "scheduler_sleep_after": True,   # ...and put it back to sleep when the queue is done
     "on_queue_done": "nothing",
     "browser_port": 9614,
     "trusted_origins": [],

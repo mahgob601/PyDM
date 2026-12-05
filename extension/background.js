@@ -10,6 +10,7 @@ const DEFAULTS = {
   neverSites: "",
   alwaysSites: "",
   videoButton: true,
+  xray: true,
   port: 9614,
   pausedUntil: 0,
 };
@@ -71,6 +72,25 @@ async function ping() {
     return r.ok ? await r.json() : null;
   } catch { return null; }
 }
+// ---- Link X-ray: what's behind a hovered link (PyDM reads the first 4 KB)
+const xrayCache = new Map();      // url -> {t, res}
+async function xray(url, referrer) {
+  if (!/^https?:\/\//i.test(url)) return { ok: false };
+  const hit = xrayCache.get(url);
+  if (hit && Date.now() - hit.t < 600000) return hit.res;
+  try {
+    const r = await fetch((await api()) + "/xray", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, referrer, cookies: await cookieHeader(url) }) });
+    if (r.status === 403) return { ok: false, unpaired: true };
+    if (!r.ok) return { ok: false, error: r.status === 429 ? "Slow down a little" : "PyDM couldn't check it" };
+    const res = await r.json();
+    if (xrayCache.size > 300) xrayCache.clear();
+    xrayCache.set(url, { t: Date.now(), res });
+    return res;
+  } catch { return { ok: false, offline: true }; }
+}
+
 async function sendDownload(url, referrer, filename, size) {
   if (!/^https?:\/\//i.test(url)) return { ok: false };
   return post("/add", { url, referrer, filename, size, cookies: await cookieHeader(url) });
@@ -219,7 +239,13 @@ B.runtime.onMessage.addListener((msg, sender, reply) => {
         reply(await sendMedia(sender.tab.id, sender.tab.url, sender.tab.title, cands));
       } else if (msg?.type === "settings") {
         const s = await settings();
-        reply({ videoButton: s.videoButton && !siteMatch(hostOf(sender.tab.url), s.neverSites) });
+        const off = siteMatch(hostOf(sender.tab.url), s.neverSites);
+        reply({ videoButton: s.videoButton && !off, xray: s.xray && !off,
+                exts: s.exts });
+      } else if (msg?.type === "xray" && typeof msg.url === "string") {
+        reply(await xray(msg.url.slice(0, 8192), sender.tab.url));
+      } else if (msg?.type === "xray-download" && typeof msg.url === "string") {
+        reply(await sendDownload(msg.url.slice(0, 8192), sender.tab.url));
       } else reply(null);
       return;
     }

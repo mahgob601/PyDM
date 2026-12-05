@@ -84,8 +84,10 @@ def ftp(root, port, rate):
 
 def pydm(port, inbox_path):
     """A PyDM bridge that auto-approves pairing and logs what it receives (extension e2e)."""
+    from pydm.core import xray
     from pydm.core.bridge import Bridge
     from pydm.core.engine import Manager
+    xray.ALLOW_PRIVATE = True                    # the e2e site runs on 127.0.0.1
     m = Manager(persist=False)
     br = Bridge(int(port), m)
     br.start()

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PyDM \u2014 Download Manager Integration",
   "short_name": "PyDM",
-  "version": "4.0",
+  "version": "4.4",
   "description": "Send downloads, videos and links to the PyDM download manager. Must be approved once inside the PyDM app.",
   "permissions": [
     "contextMenus",
@@ -28,7 +28,8 @@
         "https://*/*"
       ],
       "js": [
-        "content.js"
+        "content.js",
+        "xray.js"
       ],
       "run_at": "document_idle"
     }

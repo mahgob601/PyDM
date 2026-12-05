@@ -31,7 +31,7 @@ async function status() {
   st.className = "status " + (r.pong ? (r.pong.paired ? "ok" : "warn") : "bad");
   st.querySelector("span").textContent = r.pong ? (r.pong.paired ? "Connected" : "Approve in PyDM")
     : "PyDM isn't running";
-  for (const k of ["catchEnabled", "videoButton"]) $(k).checked = !!r.settings[k];
+  for (const k of ["catchEnabled", "videoButton", "xray"]) $(k).checked = !!r.settings[k];
   for (const k of ["minSizeKB", "exts", "neverSites", "alwaysSites", "port"]) $(k).value = r.settings[k];
   $("pause5").textContent = Date.now() < r.settings.pausedUntil ? "Catching paused — click to resume"
     : "Let the browser handle downloads for 5 minutes";
@@ -103,6 +103,7 @@ $("sendLinks").onclick = async () => {
 };
 $("catchEnabled").onchange = () => send({ type: "save", settings: { catchEnabled: $("catchEnabled").checked } });
 $("videoButton").onchange = () => send({ type: "save", settings: { videoButton: $("videoButton").checked } });
+$("xray").onchange = () => send({ type: "save", settings: { xray: $("xray").checked } });
 $("pause5").onclick = async () => {
   await send({ type: "save", settings: { pausedUntil: $("pause5").dataset.paused ? 0 : Date.now() + 5 * 60 * 1000 } });
   status();

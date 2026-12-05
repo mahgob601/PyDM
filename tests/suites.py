@@ -301,6 +301,116 @@ def suite_phone(t):
     rs.stop()
 
 
+def suite_xray(t):
+    """Link X-ray: what's behind a link, from its first 4 KB."""
+    from pydm.core import xray
+    m = t.manager("xray")
+    xray._cache.clear()
+    xray.ALLOW_PRIVATE = False
+    r = xray.xray(t.url("core") + "f100.bin", m)
+    t.check("x-ray never probes this PC or the local network", not r["ok"] and
+            "Local" in r.get("error", ""), r)
+    xray.ALLOW_PRIVATE = True
+    try:
+        before = t.metrics.get("_x", 0)
+        r = xray.xray(t.url("core") + "f100.bin", m)
+        t.check("x-ray: real size, name and resumable from a 4 KB probe",
+                r["ok"] and r["size"] == os.path.getsize(t.p("srv/f100.bin")) and
+                r["name"] == "f100.bin" and r["resumable"] and r["level"] == "safe",
+                {k: r.get(k) for k in ("name", "size_text", "level", "checked_ms")})
+        r = xray.xray(t.url("core") + "invoice.pdf", m)
+        t.check("x-ray: catches a program disguised as a PDF before you click",
+                r["ok"] and r["level"] == "danger" and r["real"] == "Windows program",
+                {k: r.get(k) for k in ("verdict", "real", "findings")})
+        r = xray.xray(t.url("site") + "page.html", m)
+        t.check("x-ray: says when a link opens a web page, not a file", r["ok"] and r["page"])
+        r = xray.xray(t.url("core") + "nope.zip", m)
+        t.check("x-ray: broken links explained", not r["ok"] and "404" in r["error"], r)
+        d = m.add(t.url("core") + "f100.bin", filename="speed.bin")
+        t.wait(m, d, 60)
+        xray._cache.clear()
+        r = xray.xray(t.url("core") + "f100.bin", m)
+        t.check("x-ray: estimates download time from this PC's real speed",
+                r["ok"] and r["eta"] is not None and r["eta_text"], r.get("eta_text"))
+        t0 = time.time()
+        r2 = xray.xray(t.url("core") + "f100.bin", m)
+        t.check("x-ray: repeat hovers answered from cache", r2 is r and time.time() - t0 < 0.01)
+    finally:
+        xray.ALLOW_PRIVATE = False
+
+
+def suite_wake(t):
+    """Wake to download: timer arming, the power-plan check, and when to sleep again."""
+    import datetime as _dt
+    from pydm.core import power as P
+    D = _dt.datetime
+    t.check("next start: later today, else tomorrow",
+            P.next_occurrence("03:00", D(2026, 1, 1, 1, 0)) == D(2026, 1, 1, 3, 0) and
+            P.next_occurrence("03:00", D(2026, 1, 1, 4, 0)) == D(2026, 1, 2, 3, 0))
+    sample = ("Power Setting GUID: bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d  (Allow wake timers)\n"
+              "    Current AC Power Setting Index: 0x00000001\n"
+              "    Current DC Power Setting Index: 0x00000002\n")
+    t.check("reads Windows' 'Allow wake timers' setting",
+            P.parse_wake_setting(sample) == {"ac": 1, "dc": 2} and
+            P.parse_wake_setting("") == {"ac": None, "dc": None})
+
+    class Timer:
+        armed_for = None
+
+        def arm(self, when):
+            self.armed_for = when
+            return True
+
+        def cancel(self):
+            self.armed_for = None
+    clock = {"t": D(2026, 1, 1, 23, 0).timestamp()}
+    idle = {"s": 3600.0}
+    slept = []
+    w = P.WakeScheduler(Timer(), clock=lambda: clock["t"], idle=lambda: idle["s"],
+                        sleeper=lambda: slept.append(1) or True)
+    when = w.configure(True, "03:00", now=D(2026, 1, 1, 23, 0))
+    t.check("wake timer armed a little before the start time",
+            when == D(2026, 1, 2, 3, 0) - _dt.timedelta(seconds=P.WAKE_EARLY), when)
+    clock["t"] = when.timestamp() + 2                    # PC was asleep; the timer woke it
+    t.check("knows it woke the PC (not you)", w.tick(busy=True) is None and w.woke)
+    clock["t"] += 600
+    r1 = w.tick(busy=False)                              # queue finished, nobody around
+    clock["t"] += P.SLEEP_GRACE + 1
+    idle["s"] += 600 + P.SLEEP_GRACE + 1
+    r2 = w.tick(busy=False)
+    t.check("queue done + nobody touched the PC: notice, then back to sleep",
+            r1 == "notice" and r2 == "sleep" and slept == [1], f"{r1} {r2} {slept}")
+    # second night: someone starts using the PC after it wakes -> it stays awake
+    w.configure(True, "03:00", now=D(2026, 1, 2, 3, 30))
+    clock["t"] = w.timer.armed_for.timestamp() + 2
+    idle["s"] = 9999
+    w.tick(busy=True)
+    clock["t"] += 300
+    idle["s"] = 4                                        # mouse moved 4 s ago
+    r = w.tick(busy=False)
+    t.check("someone at the PC after it woke: it stays awake", r is None and not w.woke and
+            slept == [1])
+    w2 = P.WakeScheduler(Timer(), clock=lambda: clock["t"], idle=lambda: 9999.0,
+                         sleeper=lambda: slept.append(2))
+    clock["t"] += 50
+    w2.tick(busy=False)
+    clock["t"] += 3600
+    t.check("a PC you woke yourself is never put to sleep", w2.tick(busy=False) is None and
+            2 not in slept)
+    t.check("turning the option off cancels the wake timer",
+            w.configure(False, "03:00") is None and w.timer.armed_for is None)
+    if P.is_windows():
+        real = P.WakeTimer()
+        at = D.now() + _dt.timedelta(hours=6)
+        ok = real.arm(at)
+        real.cancel()
+        t.check("Windows: real wake timer can be armed and cancelled", ok)
+        st = P.wake_timers_state()
+        t.check("Windows: power plan wake-timer setting is readable",
+                st["ac"] in (0, 1, 2), st)
+        t.check("Windows: idle time is readable", isinstance(P.idle_seconds(), float))
+
+
 def suite_reliability(t):
     # every connection goes silent mid-transfer (socket stays open): the watchdog must
     # reconnect long before the 60 s socket timeout configured here
@@ -984,6 +1094,7 @@ def suite_extension(t):
 
 SUITES = [("core", suite_core), ("reliability", suite_reliability),
           ("preview", suite_preview), ("phone", suite_phone),
+          ("xray", suite_xray), ("wake", suite_wake),
           ("features", suite_features), ("hls", suite_hls), ("media", suite_media),
           ("windows", suite_windows), ("extension", suite_extension), ("gui", suite_gui),
           ("speed", suite_speed), ("package", suite_package)]

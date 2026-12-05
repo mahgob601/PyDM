@@ -70,6 +70,13 @@ How v3 gets there:
 - **Connection budget.** A global limit (128 by default) keeps many simultaneous downloads from overwhelming your router.
 
 ## New in 4.4
+- **Link X-ray.** Hover a file link in Chrome to see its real name, size and type, what the bytes
+  actually are (an .exe disguised as a PDF is caught before you click), a safety verdict, and how
+  long it would take with PyDM. Hold **Alt** to check any link. PyDM reads only the first 4 KB
+  and never probes your local network.
+- **Wake to download.** Put the PC to sleep with a queue scheduled. It wakes itself before the
+  start time, downloads everything, then goes back to sleep, unless someone starts using it.
+  Settings → Scheduler (Windows; checks that the power plan allows wake timers).
 - **Send to phone.** Any finished file gets a QR code. Scan it and the file downloads straight to
   your phone over Wi-Fi: no app, no cloud, no mobile data. The link is signed, works for 24 hours
   and covers only that file. The phone remote also has **Save to phone** buttons.

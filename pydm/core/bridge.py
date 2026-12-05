@@ -17,6 +17,7 @@ from .util import APP_NAME, VERSION, is_http_url
 
 EXT_SCHEMES = ("chrome-extension://", "moz-extension://", "safari-web-extension://")
 RATE_LIMIT = 30          # requests per origin per minute
+XRAY_RATE_LIMIT = 90     # link X-ray hover checks per minute (separate budget)
 
 
 class Bridge:
@@ -59,14 +60,15 @@ class Bridge:
         entry[0].wait(timeout)
         return entry[1]
 
-    def _rate_ok(self, origin):
+    def _rate_ok(self, origin, bucket="", limit=RATE_LIMIT):
         now = time.monotonic()
+        key = origin + bucket
         with self._lock:
-            hits = [t for t in self._hits.get(origin, []) if now - t < 60]
-            ok = len(hits) < RATE_LIMIT
+            hits = [t for t in self._hits.get(key, []) if now - t < 60]
+            ok = len(hits) < limit
             if ok:
                 hits.append(now)
-            self._hits[origin] = hits
+            self._hits[key] = hits
             return ok
 
     # ------------------------------------------------------------ server
@@ -108,7 +110,9 @@ class Bridge:
                 if not origin:
                     self._reply(403, {"ok": False, "error": "forbidden"})
                     return None
-                if not bridge._rate_ok(origin):
+                xr = self.path == "/xray"          # hover checks: own budget, never starve /add
+                if not bridge._rate_ok(origin, "|xray" if xr else "",
+                                       XRAY_RATE_LIMIT if xr else RATE_LIMIT):
                     self._reply(429, {"ok": False, "error": "rate limited"})
                     return None
                 return origin
@@ -138,7 +142,7 @@ class Bridge:
                     bridge.last_contact = time.time()
                     return self._reply(200, {"app": APP_NAME, "version": VERSION,
                                              "paired": bridge.is_trusted(origin)})
-                if self.path not in ("/add", "/batch", "/media"):
+                if self.path not in ("/add", "/batch", "/media", "/xray"):
                     return self._reply(404, {"ok": False})
                 if "application/json" not in (self.headers.get("Content-Type") or ""):
                     return self._reply(415, {"ok": False})
@@ -158,6 +162,16 @@ class Bridge:
                     return str(v)[:limit] if v else None
                 ref = s("referrer", 8192)
                 ref = ref if is_http_url(ref or "") else None
+                if self.path == "/xray":
+                    # hover check: only for an extension the user already approved (never a
+                    # pairing prompt from hovering), answered directly
+                    if not bridge.is_trusted(origin):
+                        return self._reply(403, {"ok": False, "error": "not paired"})
+                    url = str(data.get("url", ""))[:8192]
+                    from .xray import xray
+                    res = xray(url, bridge.manager, cookies=s("cookies", 16384), referrer=ref)
+                    bridge.last_contact = time.time()
+                    return self._reply(200, res)
                 if self.path == "/add":
                     url = str(data.get("url", ""))[:8192]
                     if not is_http_url(url):

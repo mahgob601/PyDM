@@ -105,6 +105,10 @@ $rule = netsh advfirewall firewall show rule name="PyDM remote (TCP 9615)" | Out
 Check "firewall rule limited to the local subnet" ($rule -match "LocalSubnet") ($rule -split "`n" | Select-String "RemoteIP|LocalPort" | Out-String).Trim()
 netsh advfirewall firewall delete rule name="PyDM remote (TCP 9615)" | Out-Null
 
+# --- wake to download: a real Windows wake timer, and the power plan setting is readable
+$wk = & $Python -c "import sys, datetime as d; sys.path.insert(0, r'$root'); from pydm.core import power as p; t = p.WakeTimer(); ok = t.arm(d.datetime.now() + d.timedelta(hours=6)); t.cancel(); print('ARM', ok, p.wake_timers_state())" 2>&1 | Out-String
+Check "wake to download: Windows wake timer arms and cancels" ($wk -match "ARM True") $wk.Trim()
+
 # --- self-update path: the exact code 'Install now' runs ----------------------------------
 $old = (PyDMProcs)[0]
 if ($old) {

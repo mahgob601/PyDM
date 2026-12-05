@@ -125,6 +125,24 @@ const caughtWhilePaused = inbox().filter((x) => x.type === "add" && x.url.includ
 check("'let the browser handle it for 5 min' works", caughtWhilePaused === 1 && fs.readdirSync(DL).some((f) => f.startsWith("report")), fs.readdirSync(DL).join(","));
 await sw.evaluate(() => chrome.storage.local.set({ pausedUntil: 0 }));
 
+// 9a) Link X-ray: hover a file link -> card with what's really behind it
+await page.bringToFront();
+await page.mouse.move(5, 5); await sleep(200);
+await page.hover("#iso"); await sleep(2500);
+const xr = await page.evaluate(() => { const h = document.querySelector("pydm-xray");
+  const c = h && h.shadowRoot.getElementById("c"); return c ? { show: c.classList.contains("show"), text: c.innerText } : null; });
+check("Link X-ray card on hovering a file link", xr && xr.show && /ubuntu\.iso/.test(xr.text) && /Download with PyDM/.test(xr.text),
+  xr && xr.text.replace(/\s+/g, " ").slice(0, 160));
+await page.screenshot({ path: path.join(SHOTS, "ext_xray.png") });
+const n1 = inbox().filter((x) => x.type === "add" && x.url.endsWith("ubuntu.iso")).length;
+await page.evaluate(() => document.querySelector("pydm-xray").shadowRoot.getElementById("dl").click());
+check("X-ray 'Download with PyDM' sends it", !!(await waitInbox((x) => x.type === "add" && x.url.endsWith("ubuntu.iso") &&
+  inbox().filter((y) => y.type === "add" && y.url.endsWith("ubuntu.iso")).length > n1)));
+await page.mouse.move(5, 5); await sleep(300);
+await page.hover("#dyn"); await sleep(1500);
+const plain = await page.evaluate(() => document.querySelector("pydm-xray").shadowRoot.getElementById("c").classList.contains("show"));
+check("X-ray stays quiet on ordinary links (no hover probe without Alt)", !plain);
+
 // 9b) a malicious web page can't talk to PyDM directly
 const n0 = inbox().length;
 const pageAttempt = await page.evaluate(async () => {

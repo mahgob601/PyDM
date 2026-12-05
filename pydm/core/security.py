@@ -127,6 +127,11 @@ def sniff(path):
             head = f.read(0x8010)
     except OSError:
         return None
+    return sniff_bytes(head)
+
+
+def sniff_bytes(head):
+    """What the first bytes of a file say it is (None if they don't say)."""
     for off, sig, kind in SIGNATURES:
         if head[off:off + len(sig)] == sig:
             return kind
@@ -148,8 +153,11 @@ def compute_hashes(path, algos=("sha256",)):
 
 
 def content_findings(path, name, final_url):
+    return kind_findings(sniff(path), name, final_url)
+
+
+def kind_findings(kind, name, final_url):
     out = []
-    kind = sniff(path)
     ext = ext_of(name)
     if kind in EXECUTABLE_KINDS and ext not in COMPATIBLE[kind]:
         out.append(finding("danger", f"This file is actually a {KIND_LABEL[kind]} but is named "

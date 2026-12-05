@@ -16,7 +16,7 @@ import threading
 from ..core import inbox, notify, remote, security, updater
 from ..core.log import log
 from ..core.preview import PreviewServer, can_preview
-from ..core.power import SleepInhibitor
+from ..core.power import SLEEP_GRACE, SleepInhibitor, WakeScheduler
 from ..core.util import (APP_NAME, CATEGORY_ORDER, DOWNLOAD_EXTS, VERSION, describe_error, ext_of,
                          human_size,
                          human_time, is_http_url, open_path, reveal_in_folder)
@@ -528,6 +528,8 @@ class MainWindow(QMainWindow):
         self._tray_hint_shown = False
         self.global_history = collections.deque([0.0] * 90, maxlen=90)
         self.sleep = SleepInhibitor()
+        self.waker = WakeScheduler()
+        self._wake_noticed = False
         self.remote_srv = None
         self._update_found = None
         self.previewer = None
@@ -890,6 +892,7 @@ class MainWindow(QMainWindow):
         self.details.update_view()
 
         self.sleep.set(self.m.settings["prevent_sleep"] and bool(running))
+        self._wake_tick(running, items)
         self.global_history.append(total_speed)
         self.side_speed.setText(f"{human_size(total_speed)}/s")
         self.side_spark.set_values(self.global_history)
@@ -1120,6 +1123,31 @@ class MainWindow(QMainWindow):
         self.toasts.show("Update ready", "The installer is verified. PyDM will close, update "
                                          "and start again.", "safe",
                          [("Install now", install), ("Later", lambda: None)])
+
+    def _wake_tick(self, running, items):
+        s = self.m.settings
+        self.waker.configure(s["scheduler_enabled"] and s["scheduler_wake"], s["scheduler_start"])
+        busy = bool(running) or any(d.status == "Queued" for d in items)
+        r = self.waker.tick(busy, s["scheduler_sleep_after"])
+        if r == "notice" and not self._wake_noticed:
+            self._wake_noticed = True
+            log.info("wake session finished; sleeping again in %ss unless someone's here",
+                     SLEEP_GRACE)
+            self.toasts.show("Downloads finished — going back to sleep",
+                             f"Your PC woke up for the scheduled downloads. It sleeps again in "
+                             f"{SLEEP_GRACE} seconds; move the mouse to keep it awake.", "info",
+                             [("Stay awake", lambda: setattr(self.waker, "woke", False))])
+        elif r == "sleep":
+            log.info("putting the PC back to sleep after the scheduled downloads")
+            self._phone_note("PyDM", "Scheduled downloads finished; the PC went back to sleep.")
+        if r is None:
+            self._wake_noticed = False
+
+    def _phone_note(self, title, text):
+        s = self.m.settings
+        if s["ntfy_enabled"] and s["ntfy_topic"]:
+            notify.send_async(s["ntfy_server"], s["ntfy_topic"], title, text,
+                              opener=self.m.opener)
 
     def notify(self, title, text, level="info", actions=None):
         if not self.m.settings["notifications"]:
