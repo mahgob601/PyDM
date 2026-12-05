@@ -110,7 +110,7 @@ $tts.SetOutputToWaveFile($wav)
 $tts.Speak("Welcome back everyone. Today we will talk about gradient descent. The learning rate decides how big each step is.")
 $tts.Dispose()
 $vid = Join-Path $speech "lecture.mp4"
-& (Join-Path $dir "ffmpeg\ffmpeg.exe") -v error -y -f lavfi -i "color=c=0x224488:s=640x360:r=10" -i $wav -shortest -c:v libx264 -c:a aac -pix_fmt yuv420p $vid
+& (Join-Path $dir "ffmpeg\ffmpeg.exe") -v error -y -f lavfi -i "color=c=0x224488:s=640x360:r=10" -i $wav -shortest -c:v mpeg4 -c:a aac $vid
 $env:PYDM_TEST_WHISPER = Join-Path $dir "whisper\whisper-cli.exe"
 $env:PYDM_TEST_FFMPEG = Join-Path $dir "ffmpeg\ffmpeg.exe"
 $sr = & $Python -c @"
