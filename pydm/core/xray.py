@@ -58,6 +58,25 @@ def typical_speed(manager):
     return rates[len(rates) * 3 // 4]          # upper quartile: what a good run looks like
 
 
+def _opener(manager):
+    """Like the download opener, but every redirect target is checked as well: a hover must
+    never be bounced into this PC or the local network."""
+    from .engine import BlockedError, SafeRedirectHandler, build_opener
+
+    class NoLocal(SafeRedirectHandler):
+        handler_order = 400                     # runs before the opener's own redirect handler
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            full = urllib.parse.urljoin(req.full_url, newurl)
+            host = urllib.parse.urlsplit(full).hostname or ""
+            if not ALLOW_PRIVATE and is_private_host(host):
+                raise BlockedError("Redirects into the local network — not checked")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    s = dict(manager.settings) if manager else {}
+    op = build_opener(s)
+    op.add_handler(NoLocal(s.get("block_downgrade_redirects", True)))
+    return op
+
+
 def xray(url, manager=None, cookies=None, referrer=None, opener=None, timeout=8):
     if not is_http_url(url):
         return {"ok": False, "error": "Not a web link"}
@@ -78,7 +97,7 @@ def xray(url, manager=None, cookies=None, referrer=None, opener=None, timeout=8)
         headers["Cookie"] = cookies
     if referrer and is_http_url(referrer):
         headers["Referer"] = referrer
-    opener = opener or (manager.opener if manager else urllib.request.build_opener())
+    opener = opener or _opener(manager)
     t0 = time.time()
     try:
         with opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
@@ -91,6 +110,8 @@ def xray(url, manager=None, cookies=None, referrer=None, opener=None, timeout=8)
         _store(url, res)
         return res
     except Exception as e:  # noqa: BLE001
+        if "local network" in str(e):
+            return {"ok": False, "error": "Redirects into the local network — not checked"}
         return {"ok": False, "error": "Couldn't reach the server"}
     total, resumable = None, False
     if status == 206:

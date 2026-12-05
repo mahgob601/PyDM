@@ -11,7 +11,7 @@
 
   const host = document.createElement("pydm-overlay");
   host.style.cssText = "position:absolute;top:0;left:0;width:0;height:0;z-index:2147483647;";
-  const root = host.attachShadow({ mode: "open" });
+  const root = host.attachShadow({ mode: "closed" });
   root.innerHTML = `<style>
     button{position:absolute;display:flex;align-items:center;gap:6px;padding:6px 11px;border:0;border-radius:10px;
     font:600 12.5px/1 -apple-system,Segoe UI,Inter,Roboto,sans-serif;color:#fff;cursor:pointer;opacity:.0;white-space:nowrap;
@@ -45,6 +45,7 @@
     b.title = "Download with PyDM";
     b.addEventListener("click", (e) => {
       e.preventDefault(); e.stopPropagation();
+      if (!e.isTrusted) return;              // only a real click — never the page's script
       B.runtime.sendMessage({ type: "video-button", candidates: candidates(v) }, (r) => {
         b.className = "show " + (r && r.ok ? "sent" : "err");
         b.querySelector("span").textContent = r && r.ok ? "Sent to PyDM" : (r && r.offline ? "PyDM isn't running" : "Not sent");

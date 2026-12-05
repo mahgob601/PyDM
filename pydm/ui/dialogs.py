@@ -724,6 +724,17 @@ class SettingsDialog(QDialog):
         lay.addWidget(hint("A connection running far below the others is re-dialled — it often "
                            "lands on a faster server node. Free connections also take over work "
                            "from slow ones near the end of a download."))
+        lay.addSpacing(6)
+        self.multi = self._toggle(lay, "Use all my internet connections at once (Wi-Fi + "
+                                       "Ethernet + phone hotspot)", s["multi_line"])
+        self.lines_state = QLabel("")
+        self.lines_state.setWordWrap(True)
+        lay.addWidget(self.lines_state)
+        lay.addWidget(hint("Connect a second line (an Ethernet cable plus Wi-Fi, or your phone's "
+                           "hotspot by USB) and big downloads use both. Turns itself off while a "
+                           "VPN or proxy is on, so nothing ever bypasses them."))
+        self.multi.toggled.connect(self._lines_status)
+        QTimer.singleShot(50, self._lines_status)
         lay.addWidget(field_label("GLOBAL SPEED LIMIT (KB/s, 0 = unlimited)"))
         self.limit = self._spin(0, 10_000_000, s["speed_limit_kbps"], 256)
         lay.addWidget(self.limit, 0, Qt.AlignLeft)
@@ -1244,6 +1255,34 @@ class SettingsDialog(QDialog):
         except Exception as e:  # noqa: BLE001
             self.upd_state.setText(f"Couldn't check: {describe_error(e)}")
 
+    def _lines_status(self, *_):
+        from ..core import netlines
+        if not self.multi.isChecked():
+            self.lines_state.setText("")
+            return
+        lines, vpn = netlines.detect(max_age=5)
+        if netlines.psutil is None:
+            txt, col = "Needs the psutil package.", C["muted"]
+        elif vpn:
+            txt, col = (f"Off while your VPN is connected ({vpn}) — downloads stay inside it.",
+                        C["warn"])
+        elif self.m.settings.get("proxy"):
+            txt, col = "Off while a proxy is set.", C["warn"]
+        else:
+            ok = [ln for ln in lines if ln.ok]
+            names = ", ".join(f"{ln.name}{' (main)' if ln.default else ''}" for ln in ok)
+            if len(ok) >= 2:
+                txt, col = f"✓ {len(ok)} lines ready: {names}", C["success"]
+            else:
+                bad = [f"{ln.name}: {ln.reason}" for ln in lines if not ln.ok]
+                txt = ("Only one working internet line right now" +
+                       (f" ({names})" if names else "") + ". Connect a second one (cable, "
+                       "USB tethering or another Wi-Fi adapter)." +
+                       (" " + "; ".join(bad) if bad else ""))
+                col = C["muted"]
+        self.lines_state.setText(txt)
+        self.lines_state.setStyleSheet(f"color: {col};")
+
     def _wake_status(self, *_):
         from ..core import power
         self.sleep_after.setEnabled(self.wake.isChecked())
@@ -1305,6 +1344,7 @@ class SettingsDialog(QDialog):
             "auto_retry": self.retry.isChecked(), "auto_retry_limit": self.retry_limit.value(),
             "prevent_sleep": self.nosleep.isChecked(),
             "scheduler_wake": self.wake.isChecked(),
+            "multi_line": self.multi.isChecked(),
             "scheduler_sleep_after": self.sleep_after.isChecked(),
             "extract_archives": self.extract_def.isChecked(),
             "delete_archive_after_extract": self.del_archive.isChecked(),

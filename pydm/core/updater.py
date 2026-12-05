@@ -45,8 +45,14 @@ def verify_signature(public_key_b64, payload, signature_b64):
         return False
 
 
+def _secure_url(url):
+    """HTTPS only. Plain http is accepted for this PC's own address (the test suite)."""
+    p = urllib.parse.urlsplit(str(url))
+    return p.scheme == "https" or (p.scheme == "http" and p.hostname == "127.0.0.1")
+
+
 def _get(url, opener, limit=256 * 1024):
-    if urllib.parse.urlsplit(url).scheme != "https" and not url.startswith("http://127.0.0.1"):
+    if not _secure_url(url):
         raise UpdateError("Update URLs must use HTTPS")
     req = urllib.request.Request(url, headers={"User-Agent": f"PyDM/{VERSION}"})
     with opener.open(req, timeout=20) as r:
@@ -99,8 +105,7 @@ def check(update_url, public_key, opener=None, current=VERSION):
             raise UpdateError(f"Update manifest is missing '{k}'")
     if not re.fullmatch(r"[0-9a-f]{64}", str(manifest["sha256"]).lower()):
         raise UpdateError("Update manifest has an invalid SHA-256")
-    if urllib.parse.urlsplit(manifest["url"]).scheme != "https" and \
-            not manifest["url"].startswith("http://127.0.0.1"):
+    if not _secure_url(manifest["url"]):
         raise UpdateError("Update download must use HTTPS")
     if parse_version(manifest["version"]) <= parse_version(current):
         return None

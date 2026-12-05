@@ -3,4 +3,5 @@ yt-dlp[default]>=2026.10.26  # video sites; [default] adds yt-dlp-ejs (YouTube n
 cryptography>=41    # encrypted HLS streams, signed updates
 psutil>=5.9         # "slow down when other apps need the internet"
 qrcode>=7.4         # QR code for the phone remote
+Pillow>=10         # lecture → PDF
 # Also install ffmpeg (ffmpeg.org) for HD video (separate video+audio), MP3 and some streams.

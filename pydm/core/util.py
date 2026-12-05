@@ -9,7 +9,7 @@ import urllib.parse
 import socket
 
 APP_NAME = "PyDM"
-VERSION = "4.4"
+VERSION = "4.5"
 APP_DIR = os.path.join(os.path.expanduser("~"), ".pydm")
 STATE_FILE = os.path.join(APP_DIR, "downloads.json")
 SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
@@ -213,7 +213,12 @@ def is_private_host(host):
             addrs = [ipaddress.ip_address(i[4][0].split("%")[0]) for i in infos]
         except (OSError, ValueError):
             return False
-    return any(a.is_private or a.is_loopback or a.is_link_local or a.is_reserved for a in addrs)
+    def bad(a):
+        if a.version == 6 and a.ipv4_mapped:          # ::ffff:127.0.0.1
+            a = a.ipv4_mapped
+        return (a.is_private or a.is_loopback or a.is_link_local or a.is_reserved or
+                a.is_unspecified or a.is_multicast)
+    return any(bad(a) for a in addrs)
 
 
 _PATTERN = re.compile(r"\[(\d+)-(\d+)\]|\[([a-zA-Z])-([a-zA-Z])\]")

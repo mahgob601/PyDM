@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -211,6 +212,7 @@ def suite_phone(t):
     t.check("inbox topic is long and random", len(topic) >= 24 and topic != inbox.new_topic(),
             topic)
     ib = inbox.Inbox(m, server, topic)
+    inbox.ALLOW_PRIVATE = True                     # the test servers live on 127.0.0.1
     ib.start()
     t0 = time.time()
     while ib.state != "listening" and time.time() - t0 < 10:
@@ -245,6 +247,13 @@ def suite_phone(t):
     time.sleep(1.5)
     t.check("a message without a link is answered, not downloaded",
             len(m.downloads) == 1 and any("no link" in e["title"] for e in published))
+    inbox.ALLOW_PRIVATE = False
+    n_before = len(m.downloads)
+    share("look http://192.168.1.1/backup.zip and http://127.0.0.1:9/x.bin")
+    time.sleep(1.5)
+    inbox.ALLOW_PRIVATE = True
+    t.check("security: links into the home network are refused from outside",
+            len(m.downloads) == n_before and any("refused" in e["title"] for e in published))
     t.check("inbox remembers where it was (no repeats after restart)",
             m.settings.get("share_since") == ib.since and ib.since)
     try:
@@ -335,6 +344,17 @@ def suite_xray(t):
         t0 = time.time()
         r2 = xray.xray(t.url("core") + "f100.bin", m)
         t.check("x-ray: repeat hovers answered from cache", r2 is r and time.time() - t0 < 0.01)
+        # a "public" link that redirects into the local network is refused mid-way
+        xray.ALLOW_PRIVATE = False
+        real = xray.is_private_host
+        xray.is_private_host = lambda h: h == "localhost"
+        try:
+            port = t.url("core").split(":")[2].strip("/")
+            r = xray.xray(t.url("core") + f"to?u=http://localhost:{port}/f100.bin", m)
+        finally:
+            xray.is_private_host = real
+        t.check("security: x-ray refuses a redirect into the local network",
+                not r["ok"] and "local network" in r.get("error", ""), r)
     finally:
         xray.ALLOW_PRIVATE = False
 
@@ -409,6 +429,299 @@ def suite_wake(t):
         t.check("Windows: power plan wake-timer setting is readable",
                 st["ac"] in (0, 1, 2), st)
         t.check("Windows: idle time is readable", isinstance(P.idle_seconds(), float))
+
+
+def suite_slides(t):
+    """Lecture → PDF: one page per slide; a moving webcam corner and a flip back don't count."""
+    if not t.ff:
+        t.skip("lecture to pdf", "ffmpeg not found")
+        return
+    import subprocess as _sp
+    from pydm.core import slides
+    vid = os.path.join(t.dir("slides"), "lecture.mp4")
+    _sp.run([t.ff, "-v", "error", "-y",
+             "-f", "lavfi", "-i", "smptebars=s=640x360:d=8",
+             "-f", "lavfi", "-i", "rgbtestsrc=s=640x360:d=8",
+             "-f", "lavfi", "-i", "color=c=0x224488:s=640x360:d=8",
+             "-f", "lavfi", "-i", "pal75bars=s=640x360:d=8",
+             "-f", "lavfi", "-i", "smptebars=s=640x360:d=6",
+             "-f", "lavfi", "-i", "color=c=yellow:s=48x48:d=38",
+             "-filter_complex", "[0][1][2][3][4]concat=n=5:v=1:a=0,format=yuv420p,fps=25[s];"
+             "[s][5]overlay=x='560+20*sin(t*3)':y='290+10*cos(t*2)':shortest=1[v]",
+             "-map", "[v]", "-c:v", "libx264", "-preset", "veryfast", vid],
+            capture_output=True, check=True)
+    t0 = time.time()
+    pdf, n = slides.make_pdf(vid, t.ff)
+    import re as _re
+    with open(pdf, "rb") as fh:
+        pages = len(_re.findall(rb"/Type\s*/Page[^s]", fh.read()))
+    t.check("lecture → PDF: 4 slides, webcam corner and flip-back ignored",
+            n == 4 and pages == 4 and pdf.endswith(" - slides.pdf"),
+            f"{n} slides, {pages} pages in {time.time() - t0:.1f}s")
+    still = os.path.join(t.dir("slides"), "talk.mp4")
+    _sp.run([t.ff, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=10",
+             "-pix_fmt", "yuv420p", still], capture_output=True, check=True)
+    try:
+        slides.make_pdf(still, t.ff)
+        ok = False
+    except slides.SlidesError as e:
+        ok = "slide" in str(e).lower()
+    t.check("lecture → PDF: constantly moving video says it has no slides", ok)
+
+
+def suite_search(t):
+    """Search inside your videos: transcripts, safe search, verified model, jump to the second."""
+    if not t.ff:
+        t.skip("search inside videos", "ffmpeg not found")
+        return
+    import hashlib as _hl
+    import subprocess as _sp
+    import urllib.request as _ur
+    from pydm.core import preview, transcript as tr
+    base = t.dir("search")
+    vids = []
+    for name, secs in (("deep learning lecture.mp4", 9), ("boosting talk.mkv", 6)):
+        v = os.path.join(base, name)
+        _sp.run([t.ff, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:d={secs}",
+                 "-f", "lavfi", "-i", f"sine=f=440:d={secs}", "-shortest", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", v], capture_output=True, check=True)
+        vids.append(v)
+    fake = os.path.join(ROOT, "tests", "fake_whisper.py")
+    if IS_WIN:
+        launcher = os.path.join(base, "whisper-cli.bat")
+        with open(launcher, "w") as fh:
+            fh.write(f'@"{sys.executable}" "{fake}" %*\n')
+    else:
+        launcher = os.path.join(base, "whisper-cli")
+        with open(launcher, "w") as fh:
+            fh.write(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
+        os.chmod(launcher, 0o755)
+
+    # a small stand-in model with a pinned checksum, served by the local test server
+    blob = os.urandom(300_000)
+    with open(t.p("srv/ggml-test.bin"), "wb") as fh:
+        fh.write(blob)
+    real = (tr.MODELS, tr.MODEL_DIR, tr.MODEL_BASE, tr.REQUIRE_HTTPS)
+    tr.MODELS = {"base": ("ggml-test.bin", len(blob), _hl.sha256(blob).hexdigest(), "test"),
+                 "bad": ("ggml-test.bin", len(blob), "0" * 64, "wrong checksum"),
+                 "small": ("ggml-test.bin", len(blob) - 10, "0" * 64, "too big")}
+    tr.MODEL_DIR = os.path.join(base, "models")
+    tr.MODEL_BASE = t.url("raw")
+    try:
+        try:
+            tr.download_model("base")
+            t.check("security: speech model refused over plain HTTP", False)
+        except tr.TranscriptError as e:
+            t.check("security: speech model refused over plain HTTP", "HTTPS" in str(e), str(e))
+        tr.REQUIRE_HTTPS = False                          # local test server is plain HTTP
+        for key, what in (("bad", "a model with the wrong checksum"),
+                          ("small", "a model larger than expected")):
+            try:
+                tr.download_model(key)
+                ok, why = False, "accepted"
+            except tr.TranscriptError as e:
+                ok, why = not os.path.exists(tr.model_file(key)) and not any(
+                    f.endswith(".part") for f in os.listdir(tr.MODEL_DIR)), str(e)
+            t.check(f"security: refuses {what}, leaves nothing behind", ok, why)
+        dbp = os.path.join(base, "t.db")
+        idx = tr.TranscriptIndex(dbp)
+        settings = {"whisper_path": launcher, "transcribe_model": "base",
+                    "transcribe_language": "auto"}
+        q = tr.Transcriber(lambda: settings, lambda: t.ff, idx)
+        jobs = [q.add(v) for v in vids]
+        t0 = time.time()
+        while q.busy() and time.time() - t0 < 120:
+            time.sleep(0.2)
+        t.check("model downloads once (checksum verified), both videos transcribed",
+                tr.model_ready("base") and all(j.state == "Done" for j in jobs),
+                [(j.state, j.error) for j in jobs])
+        t.check("noise markers like [Music] are dropped", all(j.found == 3 for j in jobs),
+                [j.found for j in jobs])
+        hits = idx.search("gradient")
+        t.check("search finds the word in both videos at the right second",
+                len(hits) == 2 and all(h[2] == 2000 for h in hits), hits)
+        hit = idx.search("backprop")
+        t.check("search as you type (word prefix), stemming",
+                len(hit) == 1 and hit[0][1] == "deep learning lecture.mp4" and
+                len(idx.search("studies")) == 1, hit)
+        t.check("exact phrase in quotes", len(idx.search('"gradient descent"')) == 1 and
+                not idx.search('"descent gradient"'))
+        t.check("Arabic speech is searchable", len(idx.search("العصبية")) == 2)
+        weird = ['foo" OR 1=1 --', "NEAR(a b)", "*", "-x", "a:b", "'); DROP TABLE videos;--",
+                 '"', "seg MATCH", "^lecture", "{text}: gradient"]
+        errs = []
+        for w in weird:
+            try:
+                idx.search(w)
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"{w}: {e}")
+        t.check("security: search text can't inject query syntax", not errs and
+                len(idx.videos()) == 2 and len(idx.search("{gradient}: (descent)")) == 1, errs)
+        from pydm.ui.searchvideos import snippet_html
+        sn = [h[4] for h in idx.search("script")]
+        t.check("security: transcript text is escaped before it's shown",
+                sn and "<script" not in snippet_html(sn[0]).replace("<b ", "") and
+                "&lt;" in snippet_html(sn[0]) and "<b " in snippet_html(sn[0]),
+                snippet_html(sn[0]))
+        t.check("already-indexed videos are skipped; a changed file is redone",
+                q.add(vids[0]) is None and idx.has(vids[0]))
+        with open(vids[1], "ab") as fh:
+            fh.write(b"\0" * 10)
+        t.check("…a changed file counts as not indexed", not idx.has(vids[1]))
+        os.environ["PYDM_FAKE_SLOW"] = "1"
+        try:
+            j = q.add(vids[1], force=True)
+            t0 = time.time()
+            while j.state != "Listening" and time.time() - t0 < 30:
+                time.sleep(0.1)
+            seen = j.state
+            q.cancel(j)
+            t0 = time.time()
+            while not j.done and time.time() - t0 < 10:
+                time.sleep(0.1)
+            t.check("stop works while it's listening", seen == "Listening" and
+                    j.state == "Cancelled" and time.time() - t0 < 5, (seen, j.state))
+        finally:
+            os.environ.pop("PYDM_FAKE_SLOW", None)
+        srt = tr.to_srt([(a, b, x) for a, b, x in idx.segments(vids[0])])
+        t.check("subtitles export", srt.startswith("1\n00:00:00,000 --> 00:00:01,500\n"), srt[:60])
+
+        # jump to the exact second through the preview server
+        class M:
+            def get(self, _):
+                return None
+        srv = preview.PreviewServer(M())
+        opened = []
+        import webbrowser
+        real_open = webbrowser.open
+        webbrowser.open = opened.append
+        real_vlc = preview.vlc_path
+        preview.vlc_path = lambda: None
+        try:
+            srv.open_at(vids[0], 63.7)
+            url = opened[-1]
+            page = _ur.urlopen(url.split("#")[0], timeout=5).read().decode()
+            lf = next(iter(srv.local.values()))
+            data = _ur.urlopen(_ur.Request(srv.stream_url(lf), headers={"Range": "bytes=0-99"}),
+                               timeout=5)
+            body = data.read()
+            with open(vids[0], "rb") as fh:
+                same = fh.read(100) == body
+            t.check("clicking a result plays from that second",
+                    url.endswith("#t=63") and "location.hash" in page and data.status == 206
+                    and same, url)
+            bad = url.replace(srv.secret, "x" * len(srv.secret)).split("#")[0]
+            try:
+                _ur.urlopen(bad, timeout=5)
+                code = 200
+            except Exception as e:  # noqa: BLE001
+                code = getattr(e, "code", 0)
+            t.check("security: player links need the secret", code == 404, code)
+        finally:
+            webbrowser.open = real_open
+            preview.vlc_path = real_vlc
+            srv.stop()
+        idx.close()
+    finally:
+        tr.MODELS, tr.MODEL_DIR, tr.MODEL_BASE, tr.REQUIRE_HTTPS = real
+
+
+def suite_hardening(t):
+    """Security review regressions (4.5)."""
+    from pydm.core import updater
+    from pydm.core.util import is_private_host
+    cases = {"::ffff:127.0.0.1": True, "0.0.0.0": True, "224.0.0.1": True, "127.1": True,
+             "2130706433": True, "[::1]": True, "169.254.169.254": True, "10.1.2.3": True,
+             "8.8.8.8": False, "1.1.1.1": False}
+    bad = {h: is_private_host(h) for h, want in cases.items() if is_private_host(h) != want}
+    t.check("local-network detection: mapped IPv6, 0.0.0.0, multicast, odd IPv4 forms", not bad,
+            bad)
+    urls = {"https://github.com/x": True, "http://127.0.0.1:8000/m.json": True,
+            "http://127.0.0.1.evil.com/m.json": False, "http://example.com/m.json": False,
+            "file:///C:/x.exe": False, "http://127.0.0.1@evil.com/x": False}
+    wrong = {u: updater._secure_url(u) for u, w in urls.items() if updater._secure_url(u) != w}
+    t.check("updates: only HTTPS (look-alike 127.0.0.1 hosts refused)", not wrong, wrong)
+    import inspect
+    from pydm.core import bridge, preview, remote
+    srcs = [inspect.getsource(m.Bridge.start) if m is bridge else inspect.getsource(m)
+            for m in (bridge, remote, preview)]
+    t.check("local servers drop stalled clients (socket timeouts)",
+            all(re.search(r"\n\s+timeout = \d+", s_) for s_ in srcs))
+    from pydm.core import transcript as tr
+    t.check("speech models are pinned by SHA-256 and fetched over HTTPS",
+            tr.MODEL_BASE.startswith("https://") and all(
+                re.fullmatch(r"[0-9a-f]{64}", v[2]) for v in tr.MODELS.values()))
+
+
+def suite_lines(t):
+    """Two internet lines at once: speed adds up, and safety rules keep it off when it should be."""
+    import socket as _so
+    import types as _ty
+    from pydm.core import netlines
+
+    def run(lines):
+        m = t.manager(f"lines{len(lines)}")
+        d = m.add(t.url("perip") + "f100.bin", filename=f"l{len(lines)}.bin", connections=8,
+                  auto_tune=False, start=False)
+        d._test_lines = lines
+        m.resume(d)
+        t0 = time.time()
+        t.wait(m, d, 150)
+        el = time.time() - t0
+        share = {s.bind or "normal": s.bytes for s in d.sources}
+        return d, d.total / el / 2**20 if d.status == "Completed" else 0, share
+    d1, one, _ = run([])
+    d2, two, share = run(["127.0.0.2"])
+    t.metrics["one internet line"] = round(one, 1)
+    t.metrics["two internet lines"] = round(two, 1)
+    t.check("two internet lines: nearly double speed, both lines carry data, file intact",
+            two > one * 1.6 and min(share.values()) > 0.3 * d2.total and
+            md5(d2.path) == md5(t.p("srv/f100.bin")),
+            f"{one:.1f} → {two:.1f} MB/s, split {[round(v / 2**20) for v in share.values()]} MB")
+    t.check("downloads without extra lines are unchanged", d1.status == "Completed" and
+            not d1.lines_used)
+
+    def fake(adapters):
+        Addr = _ty.SimpleNamespace
+        netlines.psutil = _ty.SimpleNamespace(
+            net_if_addrs=lambda: {n: [Addr(family=_so.AF_INET, address=ip)]
+                                  for n, ip, up in adapters},
+            net_if_stats=lambda: {n: Addr(isup=up) for n, ip, up in adapters})
+        netlines.forget()
+    real_psutil, real_def, real_reach = netlines.psutil, netlines.default_ip, \
+        netlines.reaches_internet
+    try:
+        netlines.default_ip = lambda: "192.168.1.20"
+        netlines.reaches_internet = lambda ip, timeout=3.0: True
+        on = {"multi_line": True}
+        fake([("Wi-Fi", "192.168.1.20", True), ("Ethernet", "10.0.0.5", True),
+              ("vEthernet (WSL)", "172.20.0.1", True), ("VirtualBox Host-Only", "192.168.56.1",
+                                                        True)])
+        t.check("finds the second real line, skips virtual adapters",
+                netlines.extra_lines(on) == ["10.0.0.5"], netlines.extra_lines(on))
+        t.check("off unless you turn it on", netlines.extra_lines({}) == [])
+        t.check("off when a proxy is set (it would bypass the proxy)",
+                netlines.extra_lines(dict(on, proxy="http://proxy:8080")) == [])
+        fake([("Wi-Fi", "192.168.1.20", True), ("Ethernet", "10.0.0.5", True),
+              ("WireGuard Tunnel", "10.8.0.2", True)])
+        t.check("security: never bypasses a VPN — off while one is connected",
+                netlines.extra_lines(on) == [])
+        fake([("Wi-Fi", "192.168.1.20", True), ("Ethernet", "10.0.0.5", True),
+              ("ProtonVPN", "10.2.0.2", False)])
+        t.check("a VPN that's installed but disconnected doesn't block it",
+                netlines.extra_lines(on) == ["10.0.0.5"])
+        netlines.default_ip = lambda: "10.99.0.7"   # normal route via an adapter we can't see
+        fake([("Wi-Fi", "192.168.1.20", True), ("Ethernet", "10.0.0.5", True)])
+        t.check("security: normal route through an unknown adapter counts as a VPN",
+                netlines.extra_lines(on) == [])
+        netlines.default_ip = lambda: "192.168.1.20"
+        netlines.reaches_internet = lambda ip, timeout=3.0: ip != "10.0.0.5"
+        fake([("Wi-Fi", "192.168.1.20", True), ("Ethernet", "10.0.0.5", True)])
+        t.check("a line without internet isn't used", netlines.extra_lines(on) == [])
+    finally:
+        netlines.psutil, netlines.default_ip, netlines.reaches_internet = \
+            real_psutil, real_def, real_reach
+        netlines.forget()
 
 
 def suite_reliability(t):
@@ -1095,6 +1408,8 @@ def suite_extension(t):
 SUITES = [("core", suite_core), ("reliability", suite_reliability),
           ("preview", suite_preview), ("phone", suite_phone),
           ("xray", suite_xray), ("wake", suite_wake),
+          ("slides", suite_slides), ("lines", suite_lines), ("search", suite_search),
+          ("hardening", suite_hardening),
           ("features", suite_features), ("hls", suite_hls), ("media", suite_media),
           ("windows", suite_windows), ("extension", suite_extension), ("gui", suite_gui),
           ("speed", suite_speed), ("package", suite_package)]

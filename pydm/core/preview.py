@@ -50,12 +50,63 @@ def vlc_path():
     return shutil.which("vlc")
 
 
+class LocalFile:
+    """A finished file on disk (not a download), served the same way — for search results."""
+    kind = "file"
+    status = "Completed"
+    resumable = True
+    retry_at = None
+
+    def __init__(self, path):
+        self.path = self.temp_path = os.path.abspath(path)
+        self.filename = os.path.basename(path)
+        self.total = os.path.getsize(path)
+        self.id = "f" + secrets.token_urlsafe(9)
+
+    def available_from(self, pos):
+        return max(0, self.total - pos)
+
+    def prioritize(self, pos):
+        pass
+
+    def is_running(self):
+        return False
+
+
 class PreviewServer:
     def __init__(self, manager):
         self.m = manager
         self.secret = secrets.token_urlsafe(18)
         self.server = None
         self.lock = threading.Lock()
+        self.local = {}                 # id -> LocalFile
+
+    def local_file(self, path):
+        path = os.path.abspath(path)
+        with self.lock:
+            for lf in self.local.values():
+                if lf.path == path:
+                    lf.total = os.path.getsize(path)
+                    return lf
+            lf = LocalFile(path)
+            self.local[lf.id] = lf
+            if len(self.local) > 500:
+                self.local.pop(next(iter(self.local)))
+            return lf
+
+    def open_at(self, target, seconds=0):
+        """Play a download or a file on disk, starting at `seconds`."""
+        d = self.local_file(target) if isinstance(target, str) else target
+        seconds = max(0, int(seconds))
+        vlc = vlc_path()
+        if ext(d.filename) not in BROWSER_PLAYABLE and vlc:
+            src = d.path if d.status == "Completed" and d.path and os.path.exists(d.path) \
+                else self.stream_url(d)
+            subprocess.Popen([vlc, f"--start-time={seconds}", src], close_fds=True)
+            return "vlc"
+        import webbrowser
+        webbrowser.open(self.player_url(d) + f"#t={seconds}")
+        return "browser"
 
     # --------------------------------------------------------------------- public
     def ensure(self):
@@ -103,6 +154,7 @@ class PreviewServer:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 180                     # paused players drop eventually
 
             def log_message(self, *a):
                 pass
@@ -119,7 +171,8 @@ class PreviewServer:
                 parts = urllib.parse.urlsplit(self.path).path.strip("/").split("/", 2)
                 if len(parts) < 3 or not hmac.compare_digest(parts[0], srv.secret):
                     return None, None
-                return srv.m.get(parts[1]), urllib.parse.unquote(parts[2])
+                return (srv.m.get(parts[1]) or srv.local.get(parts[1]),
+                        urllib.parse.unquote(parts[2]))
 
             def do_HEAD(self):
                 self.do_GET(head=True)
@@ -136,7 +189,13 @@ class PreviewServer:
                 name = d.filename or "file"
                 tag = "audio" if ext(name) in AUDIO_EXTS else "video"
                 src = urllib.parse.quote(name)
+                live = d.status != "Completed"
                 page = PLAYER.format(title=html.escape(name), tag=tag, src=src,
+                                     status=("<span class=dot></span>Playing while PyDM "
+                                             "downloads. Jump anywhere: PyDM fetches that part "
+                                             "first." if live else ""),
+                                     playing=("'<span class=dot></span>Playing while PyDM "
+                                              "downloads.'" if live else "''"),
                                      vlc=("" if ext(name) in BROWSER_PLAYABLE else
                                           "<p class=warn>Your browser may not play this "
                                           "format. Install VLC and PyDM will use it.</p>"))
@@ -199,7 +258,7 @@ class PreviewServer:
                             while n <= 0 and time.time() < deadline:
                                 if d.status in ("Error",) and not d.retry_at:
                                     return
-                                if srv.m.get(d.id) is None:
+                                if srv.m.get(d.id) is None and d.id not in srv.local:
                                     return                    # removed
                                 time.sleep(0.05)
                                 n = d.available_from(pos)
@@ -243,11 +302,13 @@ p{{margin:0;color:#8b90a0;font-size:13px}} .warn{{color:#f5a524}}
 </style></head><body><main>
 <h1>{title}</h1>
 <{tag} id=m src="{src}" controls autoplay preload="auto"></{tag}>
-<p id=s><span class=dot></span>Playing while PyDM downloads. Jump anywhere: PyDM fetches that
-part first.</p>{vlc}
+<p id=s>{status}</p>{vlc}
 <script>
 const m=document.getElementById('m'),s=document.getElementById('s');
 m.addEventListener('waiting',()=>s.innerHTML='<span class=dot></span>Fetching this part…');
-m.addEventListener('playing',()=>s.innerHTML='<span class=dot></span>Playing while PyDM downloads.');
+m.addEventListener('playing',()=>s.innerHTML={playing});
+const t=/[#&]t=([0-9]+)/.exec(location.hash);
+if(t){{m.addEventListener('loadedmetadata',()=>{{m.currentTime=+t[1]}},{{once:true}});
+  if(m.readyState>0)m.currentTime=+t[1];}}
 m.addEventListener('error',()=>s.innerHTML='<span class=warn>Your browser can’t play this file’s format. Install VLC and use Preview again.</span>');
 </script></main></body></html>"""

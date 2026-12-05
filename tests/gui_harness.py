@@ -168,6 +168,28 @@ def s7():
     QTimer.singleShot(2500, measure)
 
 
+def s8():
+    from pydm.ui.searchvideos import VideoSearchDialog
+    import shutil as _sh
+    fake = os.path.join(home, "Machine learning lecture 3.mp4")
+    _sh.copy(__file__, fake)
+    w.transcriber.index.add(fake, [(0, 4000, "welcome back everyone"),
+                                   (754000, 761000, "so the gradient tells us which way is "
+                                                    "downhill for the loss"),
+                                   (1325000, 1331000, "this is why gradient descent needs a "
+                                                      "small learning rate")], "en", "base")
+    dlg = VideoSearchDialog(w)
+    dlg.show()
+    dlg.q.setText("gradient")
+
+    def done():
+        checks["video search window finds what was said"] = [dlg.results.count() == 2,
+                                               dlg.count.text()]
+        shot(dlg, "search_videos")
+        dlg.close()
+    QTimer.singleShot(800, done)
+
+
 def finish():
     m.shutdown()
     print(json.dumps({"shots": shots[0], "checks": checks}))
@@ -176,6 +198,6 @@ def finish():
 
 
 for ms, fn in [(6000, s1), (7000, s2), (7500, s3), (14500, s4), (19500, s5), (23000, s6),
-               (26000, s7), (30000, finish)]:
+               (26000, s7), (28000, s8), (31000, finish)]:
     QTimer.singleShot(ms, fn)
 app.exec()

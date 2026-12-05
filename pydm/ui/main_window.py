@@ -1,6 +1,7 @@
 """Main application window."""
 import collections
 import os
+import threading
 import time
 
 from PySide6.QtCore import (QAbstractListModel, QItemSelectionModel, QModelIndex, QSettings,
@@ -11,9 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLay
                                QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
-import threading
-
-from ..core import inbox, notify, remote, security, updater
+from ..core import inbox, media, notify, remote, security, transcript, updater
 from ..core.log import log
 from ..core.preview import PreviewServer, can_preview
 from ..core.power import SLEEP_GRACE, SleepInhibitor, WakeScheduler
@@ -62,6 +61,14 @@ class DownloadModel(QAbstractListModel):
         if self.items:
             self.dataChanged.emit(self.index(0), self.index(len(self.items) - 1))
         return False
+
+
+LECTURE_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".wmv", ".flv", ".ts"}
+
+
+def is_lecture_candidate(d):
+    return (d.status == "Completed" and d.path and os.path.isfile(d.path)
+            and os.path.splitext(d.path)[1].lower() in LECTURE_EXTS)
 
 
 def matches_view(d, view):
@@ -297,6 +304,9 @@ class DetailsPanel(QFrame):
         self.refresh.clicked.connect(lambda: self.win.refresh_address(self.d))
         self.remove = button("Remove", "Danger", "trash", "#fda4af")
         self.remove.clicked.connect(lambda: self.win.remove([self.d]))
+        self.slides = button("Lecture → PDF of the slides", None, "file")
+        self.slides.setToolTip("Turns a lecture or talk into a PDF with one page per slide.")
+        self.slides.clicked.connect(lambda: self.win.lecture_pdf(self.d))
         self.send = button("Send to phone", None, "phone")
         self.send.setToolTip("Show a QR code: scan it and the file downloads to your phone "
                              "over Wi-Fi.")
@@ -308,6 +318,7 @@ class DetailsPanel(QFrame):
         acts.addWidget(self.primary, 0, 0, 1, 2)
         acts.addWidget(self.preview, 1, 0, 1, 2)
         acts.addWidget(self.send, 4, 0, 1, 2)
+        acts.addWidget(self.slides, 5, 0, 1, 2)
         acts.addWidget(self.folder, 2, 0)
         acts.addWidget(self.refresh, 2, 1)
         acts.addWidget(self.remove, 3, 0, 1, 2)
@@ -404,6 +415,7 @@ class DetailsPanel(QFrame):
         self.primary.setEnabled(d.status != "Verifying")
         self.preview.setVisible(can_preview(d) and d.status != "Completed")
         self.send.setVisible(remote.sendable(d))
+        self.slides.setVisible(is_lecture_candidate(d))
         self.refresh.setEnabled(d.status in ("Paused", "Error") and not d.is_running())
         self._update_security(d)
 
@@ -432,7 +444,15 @@ class DetailsPanel(QFrame):
                                     "so PyDM switched to one connection, like a browser.",
                          "server limit": "The server limits connections — PyDM remembers "
                                          "this for next time."}.get(d.tuning, ""))
-        if len(d.sources) > 1:
+        if getattr(d, "lines_used", None):
+            rates = {}
+            for src in d.sources:
+                key = src.bind or "normal"
+                rates[key] = rates.get(key, 0) + src.speed
+            bits.append(f"Using {len(rates)} internet lines: " + " · ".join(
+                f"{'main' if k == 'normal' else k} {human_size(v)}/s" for k, v in rates.items())
+                + ".")
+        elif len(d.sources) > 1:
             bits.append(f"Pulling from {len(d.sources)} sources (orange = mirror).")
         bad = [f"{u.split('/')[2]}: {s}" for u, s in d.mirror_status.items() if s != "ok"]
         if bad:
@@ -533,6 +553,10 @@ class MainWindow(QMainWindow):
         self.remote_srv = None
         self._update_found = None
         self.previewer = None
+        self._slide_jobs = {}
+        self.search_dlg = None
+        self.transcriber = transcript.Transcriber(lambda: self.m.settings,
+                                                  lambda: media.ffmpeg_path(self.m.settings))
         self.remote_state = ("off", "")
         self.setWindowTitle(f"{APP_NAME}")
         self.setWindowIcon(app_icon())
@@ -681,6 +705,10 @@ class MainWindow(QMainWindow):
         tcol.addWidget(self.subtitle)
         head.addLayout(tcol)
         head.addStretch()
+        said = button("Search videos", None, "mic")
+        said.setToolTip("Search inside your videos for what was said (Ctrl+Shift+F)")
+        said.clicked.connect(lambda: self.open_video_search())
+        head.addWidget(said)
         video = button("Video", None, "film")
         video.setToolTip("Download a video from a website or stream (Ctrl+Shift+V)")
         video.clicked.connect(lambda: self.open_video())
@@ -818,6 +846,7 @@ class MainWindow(QMainWindow):
     def _shortcuts(self):
         for seq, cb in ((QKeySequence.New, self.open_new), ("Ctrl+B", self.open_batch),
                         ("Ctrl+Shift+V", self.open_video), ("Ctrl+G", self.open_grabber),
+                        ("Ctrl+Shift+F", self.open_video_search),
                         (QKeySequence.Find, self.search.setFocus),
                         ("Ctrl+,", self.open_settings), (QKeySequence.Delete, self._delete_key),
                         ("Space", self._toggle_selected), ("Return", self._open_selected),
@@ -893,6 +922,8 @@ class MainWindow(QMainWindow):
 
         self.sleep.set(self.m.settings["prevent_sleep"] and bool(running))
         self._wake_tick(running, items)
+        self._check_slide_jobs()
+        self._check_transcripts()
         self.global_history.append(total_speed)
         self.side_speed.setText(f"{human_size(total_speed)}/s")
         self.side_spark.set_values(self.global_history)
@@ -979,6 +1010,9 @@ class MainWindow(QMainWindow):
                 self._update_ready(d)
                 continue
             if kind == "completed":
+                if self.m.settings.get("transcribe_auto") and d.path and \
+                        transcript.can_transcribe(d.path):
+                    self.transcriber.add(d.path)
                 lvl = (d.security or {}).get("level")
                 self.notify("Download complete", d.filename,
                             "caution" if lvl == "caution" else "safe",
@@ -1274,6 +1308,81 @@ class MainWindow(QMainWindow):
         if self.list.hasFocus():
             self.remove(self.selected())
 
+    def lecture_pdf(self, d):
+        from ..core import media, slides
+        ff = media.ffmpeg_path(self.m.settings)
+        if not ff:
+            self.toasts.show("Lecture → PDF needs ffmpeg", "It's included with the installer.",
+                             "caution")
+            return
+        if d.id in self._slide_jobs:
+            return
+        self._slide_jobs[d.id] = job = {"done": False, "result": None, "error": None}
+        self.toasts.show("Making the slides PDF…", f"{d.filename} — you can keep working.",
+                         "info")
+
+        def work():
+            try:
+                job["result"] = slides.make_pdf(d.path, ff)
+            except Exception as e:  # noqa: BLE001
+                job["error"] = str(e)
+                log.warning("lecture pdf failed for %s: %s", d.filename, e)
+            job["done"] = True
+        threading.Thread(target=work, name="slides", daemon=True).start()
+
+    def _check_slide_jobs(self):
+        for did, job in list(self._slide_jobs.items()):
+            if not job["done"]:
+                continue
+            del self._slide_jobs[did]
+            if job["error"]:
+                self.toasts.show("Couldn't make the slides PDF", job["error"], "caution")
+            else:
+                path, n = job["result"]
+                log.info("lecture pdf: %d slides -> %s", n, os.path.basename(path))
+                self.toasts.show("Slides PDF ready", f"{n} slides · {os.path.basename(path)}",
+                                 "safe", [("Open", lambda p=path: open_path(p)),
+                                          ("Show in folder", lambda p=path: open_path(
+                                              os.path.dirname(p)))])
+
+    def open_video_search(self, query=""):
+        from .searchvideos import VideoSearchDialog
+        if self.search_dlg is None:
+            self.search_dlg = VideoSearchDialog(self)
+        self.search_dlg.show()
+        self.search_dlg.raise_()
+        self.search_dlg.activateWindow()
+        if query:
+            self.search_dlg.q.setText(query)
+        self.search_dlg.q.setFocus()
+
+    def make_searchable(self, d):
+        if not transcript.whisper_path(self.m.settings):
+            self.toasts.show("The speech engine isn't installed",
+                             "It comes with the Windows installer.", "caution")
+            return
+        if self.transcriber.add(d.path, force=True):
+            self.toasts.show("Making it searchable…", f"{d.filename} — runs in the background "
+                             "on this PC.", "info",
+                             [("Search videos", lambda: self.open_video_search())])
+
+    def _check_transcripts(self):
+        for j in self.transcriber.pop_finished():
+            if j.state == "Done":
+                self.toasts.show("Now searchable", f"{j.name} · {j.found} lines of speech",
+                                 "safe", [("Search", lambda: self.open_video_search())])
+            elif j.state == "Failed":
+                self.toasts.show("Couldn't make it searchable", f"{j.name}: {j.error}",
+                                 "caution")
+
+    def play_at(self, path, seconds):
+        if self.previewer is None:
+            self.previewer = PreviewServer(self.m)
+        try:
+            self.previewer.open_at(path, seconds)
+        except OSError as e:
+            self.toasts.show("Couldn't play it", describe_error(e), "caution")
+
     def send_to_phone(self, d):
         SendToPhoneDialog(self, d).exec()
 
@@ -1382,6 +1491,10 @@ class MainWindow(QMainWindow):
         add("Open", "external", lambda: self.open_file(d), d.status == "Completed")
         if remote.sendable(d):
             add("Send to phone…", "phone", lambda: self.send_to_phone(d))
+        if is_lecture_candidate(d):
+            add("Lecture → PDF of the slides", "file", lambda: self.lecture_pdf(d))
+        if d.status == "Completed" and d.path and transcript.can_transcribe(d.path):
+            add("Make searchable (what was said)", "mic", lambda: self.make_searchable(d))
         if can_preview(d) and d.status != "Completed":
             add("Preview now (play while downloading)", "play", lambda: self.preview(d))
         add("Show in folder", "folder", lambda: self.reveal(d))

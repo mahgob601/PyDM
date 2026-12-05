@@ -6,6 +6,9 @@ safety, and it does a lot that IDM can't:
 - **Faster downloads:** up to 32 connections per file, tuned automatically, with several mirrors at once
 - **Videos from YouTube and 1,800+ sites:** up to 4K, MP3, or just the part you want
 - **Watch while it downloads:** jump anywhere in the video and PyDM fetches that part first
+- **Search inside your videos:** type a word and jump to the second it was said, all offline
+- **Lecture to PDF:** turn a recorded lecture into a PDF of its slides
+- **Two internet lines at once:** Wi-Fi + Ethernet, or Wi-Fi + phone hotspot, added together
 - **Link X-ray:** hover a link in Chrome to see what's really behind it before you click
 - **Your phone as a remote:** share links to your PC from anywhere, and send files back with a QR code
 - **Wakes your PC to download** overnight, then puts it back to sleep
@@ -19,6 +22,8 @@ safety, and it does a lot that IDM can't:
 - [Install](#install)
 - [Connect your browser](#connect-your-browser)
 - [Features](#features)
+- [Search inside your videos](#search-inside-your-videos)
+- [Two internet lines at once](#two-internet-lines-at-once)
 - [Phone setup](#phone-setup)
 - [Wake to download](#wake-to-download)
 - [Security](#security)
@@ -54,6 +59,7 @@ After PyDM updates, open `chrome://extensions` and click the reload ↻ button o
 - **Auto-tuned connections:** up to 32 per file. PyDM adds connections while the speed keeps rising and stops when it doesn't.
 - **Work stealing:** a connection that finishes early takes over from the slowest one, so there's no slow last 5%.
 - **Several mirrors at once:** more connections go to the faster servers.
+- **Two internet lines at once:** with Wi-Fi and Ethernet (or a phone hotspot) connected, big downloads use both and the speeds add up.
 - **Struggling servers:** silent or slow connections are replaced in about 2 seconds. If every connection stalls, PyDM reconnects after 10 seconds, and if a server keeps punishing parallel connections, it continues with one, like a browser would.
 - **Remembers each server's connection limit.**
 - **Resumes after anything:** a crash, a restart, a Wi-Fi drop, or a link that expired (paste the new one).
@@ -68,6 +74,8 @@ After PyDM updates, open `chrome://extensions` and click the reload ↻ button o
 - **Expired video links** are refreshed automatically partway through a download.
 - **Only part of a video:** "from 12:30 to 15:00", with a fast cut on keyframes or an exact cut.
 - **Instant preview:** play a video or song while it downloads, in your browser or in VLC (for MKV and the like). Jump anywhere and PyDM fetches that part first.
+- **Search inside your videos:** finished videos are turned into text on your PC, so you can search what was said and jump to that exact second.
+- **Lecture → PDF:** one page per slide, with the time each slide appeared. Webcam corners and flipping back to an earlier slide don't make duplicates.
 - DRM-protected content is refused.
 
 ### 🌐 Browser extension
@@ -95,6 +103,26 @@ After PyDM updates, open `chrome://extensions` and click the reload ↻ button o
 - **After a download:** extract archives safely, or run a command. PyDM can also quit when the whole queue is done.
 - **Scheduler:** start and pause times, and wake the PC from sleep.
 - **FTP/FTPS** with several connections and resume, plus proxies and custom headers.
+
+## Search inside your videos
+1. Click **Search videos** (Ctrl+Shift+F).
+2. Click **Make my finished downloads searchable**, or **Add videos…** for files you already have.
+   To do it for every new video, turn on **Make every finished video searchable automatically**.
+3. Type a word or a "quoted phrase" and click a result: the video plays from that second.
+
+Everything runs on your PC with whisper.cpp, and nothing is uploaded. The first time, PyDM downloads
+the speech model (60 MB to 574 MB, depending on the accuracy you pick) and refuses it unless its
+SHA-256 matches the published one. Choose **Better** for Arabic or strong accents. A video takes about
+a fifth of its length on a modern PC. You can also right-click any finished video → **Make searchable**.
+
+## Two internet lines at once
+Settings → **Speed** → **Use all my internet connections at once**. Then connect a second line,
+for example an Ethernet cable as well as Wi-Fi, or your phone by USB with tethering on. The page
+shows which lines PyDM found. Each line gets its own connections and the faster one gets more.
+
+It turns itself off while a VPN or a proxy is on, so a download never goes around them, and a line
+without internet is never used. It only helps when the two lines are separate connections (two
+providers, or Wi-Fi plus your phone's mobile data).
 
 ## Phone setup
 **Phone remote (same Wi-Fi)**
@@ -131,6 +159,11 @@ which case it stays awake. Laptops should stay plugged in with the lid open.
 - Each browser extension must be approved once. Web pages can't talk to PyDM.
 - The phone remote uses a 256-bit secret, locks out repeated wrong attempts, and sets strict security headers. File links are signed and expire.
 - Updates must carry an Ed25519 signature and match the signed SHA-256.
+- The extension's on-page buttons and X-ray cards are sealed off from the page, so a website can't read them or press them for you.
+- Link X-ray never touches your own network, even when a link redirects there, and links shared from outside can't point into your home network.
+- The speech engine and its model are verified by checksum. The engine runs offline, and search text can't be used to inject queries.
+- Every local server drops clients that stall, so a stuck connection can't tie it up.
+- The phone remote uses plain HTTP on your Wi-Fi. On a network you don't trust, such as a café, keep it off.
 - Cookies and secret headers are never written to disk, and the diagnostic log blanks tokens and passwords.
 
 ## Speed
@@ -197,6 +230,12 @@ python tests/run_all.py --suites core,preview    # a selection
 **Diagnostics:** `%USERPROFILE%\.pydm\logs\pydm.log`, or Settings → Updates → **Copy diagnostics**.
 
 ## What's new
+**4.5**
+- Search inside your videos (offline speech-to-text, jump to the second)
+- Lecture to PDF of the slides
+- Two internet lines at once
+- Security review: the extension's on-page UI is sealed off from pages, X-ray refuses redirects into your network, local servers time out stalled clients, and update URLs are checked strictly
+
 **4.4**
 - Link X-ray in Chrome
 - Wake to download

@@ -45,6 +45,8 @@ jobs:
           }
 
       - name: Build PyDM.exe + installer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}      # read-only: release lookups without rate limits
         run: ./tools/build_windows.ps1
 
       - name: Installer smoke test (install, run, self-update, uninstall)

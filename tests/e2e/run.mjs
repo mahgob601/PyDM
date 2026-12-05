@@ -72,16 +72,45 @@ check("detects page video + HLS playlist", media.some((m) => m.url.endsWith("mov
 const badgeText = await sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
 check("toolbar badge shows video count", badgeText && parseInt(badgeText, 10) >= 1, badgeText);
 
+
+// The extension's on-page UI lives in *closed* shadow roots (pages can't read or press it), so
+// the test reaches inside through DevTools and clicks with the real mouse.
+let _cdp = null;
+async function sh(hostSel, sel, fn) {
+  _cdp = _cdp || await page.createCDPSession();
+  const { root } = await _cdp.send("DOM.getDocument", { depth: -1, pierce: true });
+  const { nodeId: hostId } = await _cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: hostSel });
+  if (!hostId) return null;
+  const { node } = await _cdp.send("DOM.describeNode", { nodeId: hostId, depth: 1, pierce: true });
+  const sr = node.shadowRoots && node.shadowRoots[0];
+  if (!sr) return null;
+  const { nodeIds: [srId] } = await _cdp.send("DOM.pushNodesByBackendIdsToFrontend", { backendNodeIds: [sr.backendNodeId] });
+  const { nodeId } = await _cdp.send("DOM.querySelector", { nodeId: srId, selector: sel });
+  if (!nodeId) return null;
+  const { object } = await _cdp.send("DOM.resolveNode", { nodeId });
+  const r = await _cdp.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: fn.toString(), returnByValue: true });
+  return r.result.value;
+}
+async function shClick(hostSel, sel) {
+  const b = await sh(hostSel, sel, function () { const r = this.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  if (!b) return false;
+  await page.mouse.click(b.x, b.y);
+  return true;
+}
+
 // 5) on-page "Download video" button
 await page.hover("#v"); await sleep(400);
-const btn = await page.evaluate(() => { const h = document.querySelector("pydm-overlay");
-  const b = h && h.shadowRoot.querySelector("button"); if (!b) return null; b.click(); return b.textContent; });
+const forged = await page.evaluate(() => { const h = document.querySelector("pydm-overlay");
+  return h ? (h.shadowRoot === null ? "closed" : "OPEN") : "missing"; });
+check("security: pages can't reach into the video button", forged === "closed", forged);
+const btn = await sh("pydm-overlay", "button", function () { return this.textContent; });
+await shClick("pydm-overlay", "button");
 check("video button injected over the player", btn && btn.includes("Download video"), btn);
 const med = await waitInbox((x) => x.type === "media");
 check("video button sends page + streams to PyDM", med && med.page_url.endsWith("/page.html") && med.candidates.some((c) => c.url.endsWith("movie720.mp4")) && med.candidates.some((c) => c.url.endsWith(".m3u8")) && /sess=abc123/.test(med.cookies || ""),
   med && med.candidates.map((c) => c.url.split("/").pop()).join(","));
 await sleep(500);
-const label = await page.evaluate(() => document.querySelector("pydm-overlay").shadowRoot.querySelector("button span").textContent);
+const label = await sh("pydm-overlay", "button span", function () { return this.textContent; });
 check("button confirms 'Sent to PyDM'", label === "Sent to PyDM", label);
 
 // 6) popup: status, grab links, send selected
@@ -129,18 +158,19 @@ await sw.evaluate(() => chrome.storage.local.set({ pausedUntil: 0 }));
 await page.bringToFront();
 await page.mouse.move(5, 5); await sleep(200);
 await page.hover("#iso"); await sleep(2500);
-const xr = await page.evaluate(() => { const h = document.querySelector("pydm-xray");
-  const c = h && h.shadowRoot.getElementById("c"); return c ? { show: c.classList.contains("show"), text: c.innerText } : null; });
+const xr = await sh("pydm-xray", "#c", function () { return { show: this.classList.contains("show"), text: this.innerText }; });
+const peek = await page.evaluate(() => { const h = document.querySelector("pydm-xray"); return h && h.shadowRoot === null ? "closed" : "OPEN"; });
+check("security: pages can't read or press the X-ray card (closed shadow root)", peek === "closed", peek);
 check("Link X-ray card on hovering a file link", xr && xr.show && /ubuntu\.iso/.test(xr.text) && /Download with PyDM/.test(xr.text),
   xr && xr.text.replace(/\s+/g, " ").slice(0, 160));
 await page.screenshot({ path: path.join(SHOTS, "ext_xray.png") });
 const n1 = inbox().filter((x) => x.type === "add" && x.url.endsWith("ubuntu.iso")).length;
-await page.evaluate(() => document.querySelector("pydm-xray").shadowRoot.getElementById("dl").click());
+await shClick("pydm-xray", "#dl");
 check("X-ray 'Download with PyDM' sends it", !!(await waitInbox((x) => x.type === "add" && x.url.endsWith("ubuntu.iso") &&
   inbox().filter((y) => y.type === "add" && y.url.endsWith("ubuntu.iso")).length > n1)));
 await page.mouse.move(5, 5); await sleep(300);
 await page.hover("#dyn"); await sleep(1500);
-const plain = await page.evaluate(() => document.querySelector("pydm-xray").shadowRoot.getElementById("c").classList.contains("show"));
+const plain = await sh("pydm-xray", "#c", function () { return this.classList.contains("show"); });
 check("X-ray stays quiet on ordinary links (no hover probe without Alt)", !plain);
 
 // 9b) a malicious web page can't talk to PyDM directly
@@ -163,8 +193,8 @@ await sleep(500);
 for (const f of fs.readdirSync(DL)) fs.rmSync(`${DL}/${f}`);
 await page.bringToFront(); await page.click("#dyn"); await sleep(3000);
 check("PyDM offline -> browser keeps the download", fs.readdirSync(DL).some((f) => f.startsWith("report")), fs.readdirSync(DL).join(","));
-const offlineLabel = await (async () => { await page.hover("#v"); await page.evaluate(() => document.querySelector("pydm-overlay").shadowRoot.querySelector("button").click()); await sleep(800);
-  return page.evaluate(() => document.querySelector("pydm-overlay").shadowRoot.querySelector("button span").textContent); })();
+const offlineLabel = await (async () => { await page.hover("#v"); await sleep(300); await shClick("pydm-overlay", "button"); await sleep(800);
+  return sh("pydm-overlay", "button span", function () { return this.textContent; }); })();
 check("video button reports PyDM offline", offlineLabel === "PyDM isn't running", offlineLabel);
 
 await browser.close();

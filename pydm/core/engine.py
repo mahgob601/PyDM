@@ -35,6 +35,7 @@ import uuid
 
 from . import checksums, ftp, media, postprocess, security
 from .bandwidth import Governor
+from . import netlines
 from .log import log, safe_url
 from .util import (APP_DIR, DEFAULT_UA, content_disposition_filename, SETTINGS_FILE, STATE_FILE, TEMP_SUFFIX, category_for,
                    describe_error, ext_of, filename_from_url, is_inside, safe_filename,
@@ -68,6 +69,11 @@ DEFAULT_SETTINGS = {
     "max_active": 3,
     "speed_limit_kbps": 0,
     "proxy": "",
+    "transcribe_auto": False,        # make finished videos searchable (offline speech-to-text)
+    "transcribe_model": "base",
+    "transcribe_language": "auto",
+    "multi_line": False,             # use every internet line at once (Wi-Fi + Ethernet + hotspot)
+    "multi_line_skip": [],           # adapter names the user excluded
     "user_agent": DEFAULT_UA,
     "timeout": 30,
     "max_retries": 8,
@@ -304,6 +310,7 @@ class HttpConn:
         self.via_proxy = False
         self.proxy_auth = None
         self.requests = 0
+        self.bind = None                         # local address of the internet line to use
 
     def abort(self):
         """Unblock a read stuck on a silent server (called from another thread)."""
@@ -341,15 +348,17 @@ class HttpConn:
                 c = http.client.HTTPConnection(phost, pport, timeout=timeout)
                 self.via_proxy, self.proxy_auth = True, auth
         elif https:
-            c = http.client.HTTPSConnection(host, port, context=ssl_context(), timeout=timeout)
+            c = http.client.HTTPSConnection(host, port, context=ssl_context(), timeout=timeout,
+                                            source_address=(self.bind, 0) if self.bind else None)
         else:
-            c = http.client.HTTPConnection(host, port, timeout=timeout)
+            c = http.client.HTTPConnection(host, port, timeout=timeout,
+                                           source_address=(self.bind, 0) if self.bind else None)
         c.connect()
         try:
             c.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RCVBUF)
         except OSError:
             pass
-        self.conn, self.key, self.requests = c, (p.scheme, host, port), 0
+        self.conn, self.key, self.requests = c, (p.scheme, host, port, self.bind), 0
 
     def get_range(self, url, start, end, validator):
         extra = {"Range": f"bytes={start}-{end}"}
@@ -362,7 +371,8 @@ class HttpConn:
         block = self.d._settings().get("block_downgrade_redirects", True)
         for _ in range(8):
             p = urllib.parse.urlsplit(url)
-            key = (p.scheme, p.hostname, p.port or (443 if p.scheme == "https" else 80))
+            key = (p.scheme, p.hostname, p.port or (443 if p.scheme == "https" else 80),
+                   self.bind)
             if self.conn is None or self.key != key:
                 self.close()
                 self._open(url)
@@ -535,8 +545,9 @@ class Segment:
 
 
 class Source:
-    def __init__(self, url, final_url, validator, primary=False):
+    def __init__(self, url, final_url, validator, primary=False, bind=None, line=""):
         self.url, self.final_url, self.validator, self.primary = url, final_url, validator, primary
+        self.bind, self.line = bind, line        # local address = which internet line
         self.host = urllib.parse.urlsplit(final_url).hostname or ""
         self.active = 0
         self.bytes = 0
@@ -645,6 +656,7 @@ class Download:
         self.backoff = False
         self._wd = None
         self._hot = None                    # segment the preview player is waiting for
+        self.lines_used = []
         self.preview_seeks = 0
         self.writer = None
         self.err_transient = False
@@ -871,11 +883,41 @@ class Download:
     def _initial_target(self):
         return min(self._cap(), AUTO_START) if self.auto_tune else self._cap()
 
+    def _add_lines(self, sources):
+        """Every extra internet line becomes another source for each server (Wi-Fi +
+        Ethernet + hotspot): the faster lines automatically get more connections."""
+        self.lines_used = []
+        if self._is_ftp() or not self.resumable or self.kind != "file":
+            return sources
+        ips = getattr(self, "_test_lines", None)
+        if ips is None:
+            ips = netlines.extra_lines(self._settings())
+        if not ips:
+            return sources
+        timeout = min(6, self._settings().get("timeout", 30))
+        out = list(sources)
+        for ip in ips:
+            for s in sources:
+                p = urllib.parse.urlsplit(s.final_url)
+                port = p.port or (443 if p.scheme == "https" else 80)
+                try:                                     # this line reaches this server?
+                    socket.create_connection((p.hostname, port), timeout=timeout,
+                                             source_address=(ip, 0)).close()
+                except OSError as e:
+                    log.info("%s: line %s can't reach %s (%s)", self.filename, ip, p.hostname, e)
+                    continue
+                out.append(Source(s.url, s.final_url, s.validator, bind=ip, line=ip))
+                if ip not in self.lines_used:
+                    self.lines_used.append(ip)
+        if self.lines_used:
+            log.info("%s: using %d extra internet line(s)", self.filename, len(self.lines_used))
+        return out
+
     def _build_sources(self, info):
         sources = [Source(self.url, info["final_url"], validator_of(info), primary=True)]
         self.mirror_status = {}
         if not self.mirrors:
-            return sources
+            return self._add_lines(sources)
         results = {}
         timeout = min(15, self._settings().get("timeout", 30))
 
@@ -900,7 +942,7 @@ class Download:
             self.mirror_status[u] = msg
             if src:
                 sources.append(src)
-        return sources
+        return self._add_lines(sources)
 
     def _probe(self, url):
         if urllib.parse.urlsplit(url).scheme in ("ftp", "ftps"):
@@ -1727,6 +1769,8 @@ class Download:
         if start > end:
             return True
         src = w.source
+        if hasattr(conn, "bind"):
+            conn.bind = src.bind
         r, used = conn.get_range(src.final_url, start, end, src.validator)
         try:
             if r.status == 416 or (r.status == 200 and src.validator):

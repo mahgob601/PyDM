@@ -80,6 +80,35 @@ if (-not (Test-Path (Join-Path $dn "deno.exe"))) {
     Write-Host "== deno: $(& (Join-Path $dn 'deno.exe') --version | Select-Object -First 1)"
 }
 
+# --- 2c. whisper.cpp: offline speech-to-text for "search inside your videos" -------------
+# The zip is checked against the SHA-256 digest GitHub publishes for the release asset.
+$wh = Join-Path $build "whisper"
+if (-not (Test-Path (Join-Path $wh "whisper-cli.exe"))) {
+    New-Item -ItemType Directory -Force $wh | Out-Null
+    $hdr = @{ "User-Agent" = "pydm-build"; "Accept" = "application/vnd.github+json" }
+    if ($env:GITHUB_TOKEN) { $hdr["Authorization"] = "Bearer $env:GITHUB_TOKEN" }
+    $rel = Invoke-RestMethod "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest" -Headers $hdr
+    $asset = $rel.assets | Where-Object { $_.name -eq "whisper-bin-x64.zip" } | Select-Object -First 1
+    if (-not $asset) { throw "no whisper-bin-x64.zip in whisper.cpp $($rel.tag_name)" }
+    if (-not ("$($asset.digest)" -match "^sha256:([0-9a-f]{64})$")) { throw "no published digest for whisper-bin-x64.zip" }
+    $want = $Matches[1]
+    $zip = Join-Path $build "whisper.zip"
+    Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing
+    $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+    if ($got -ne $want) { throw "whisper checksum mismatch: $got vs $want" }
+    $x = Join-Path $build "whx"
+    Remove-Item -Recurse -Force $x -ErrorAction SilentlyContinue
+    Expand-Archive $zip $x
+    $cli = Get-ChildItem $x -Recurse -Filter "whisper-cli.exe" | Select-Object -First 1
+    if (-not $cli) { throw "whisper-cli.exe missing from whisper-bin-x64.zip" }
+    Copy-Item $cli.FullName $wh
+    Get-ChildItem $cli.DirectoryName -Filter "*.dll" | Copy-Item -Destination $wh
+    $lic = Invoke-WebRequest "https://raw.githubusercontent.com/ggml-org/whisper.cpp/$($rel.tag_name)/LICENSE" -UseBasicParsing
+    Set-Content (Join-Path $wh "LICENSE.txt") ($lic.Content + "`r`n`r`nBuild: whisper-bin-x64.zip from https://github.com/ggml-org/whisper.cpp/releases/tag/$($rel.tag_name)`r`n")
+    & (Join-Path $wh "whisper-cli.exe") --help 2>&1 | Out-Null
+    Write-Host "== whisper.cpp: $($rel.tag_name) ($((Get-ChildItem $wh).Count) files)"
+}
+
 # --- 3. Installer ------------------------------------------------------------------------
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
           "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -90,7 +119,7 @@ if (-not $iscc) {
               "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $iscc) { throw "Inno Setup not found" }
 }
-& $iscc /Q "/DAppVersion=$version" "/DSourceDir=$build\dist\PyDM" "/DFfmpegDir=$ff" "/DDenoDir=$dn" `
+& $iscc /Q "/DAppVersion=$version" "/DSourceDir=$build\dist\PyDM" "/DFfmpegDir=$ff" "/DDenoDir=$dn" "/DWhisperDir=$wh" `
     "/DOutDir=$build\installer" (Join-Path $root "installer\pydm.iss")
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 $setup = Join-Path $build "installer\PyDM-Setup-$version.exe"

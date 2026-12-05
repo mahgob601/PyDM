@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PyDM \u2014 Download Manager Integration",
   "short_name": "PyDM",
-  "version": "4.4",
+  "version": "4.5",
   "description": "Send downloads, videos and links to the PyDM download manager. Must be approved once inside the PyDM app.",
   "permissions": [
     "contextMenus",

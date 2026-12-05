@@ -33,6 +33,8 @@ Check "PyDM.exe installed" (Test-Path $exe)
 Check "bundled ffmpeg installed" (Test-Path (Join-Path $dir "ffmpeg\ffmpeg.exe"))
 Check "ffmpeg license shipped" (Test-Path (Join-Path $dir "ffmpeg\LICENSE.txt"))
 Check "bundled Deno (YouTube) installed" (Test-Path (Join-Path $dir "deno\deno.exe"))
+Check "bundled speech engine (search inside videos) installed" (Test-Path (Join-Path $dir "whisper\whisper-cli.exe"))
+Check "speech engine license shipped" (Test-Path (Join-Path $dir "whisper\LICENSE.txt"))
 Check "uninstaller present" (Test-Path (Join-Path $dir "unins000.exe"))
 $chrome = Get-Content (Join-Path $dir "browser-extension\manifest.json") -Raw | ConvertFrom-Json
 Check "Chrome extension folder (MV3)" ($chrome.manifest_version -eq 3)
@@ -97,6 +99,35 @@ if ($res -match "FORMATS (\d+) (\d+)") {
     & $Python -m yt_dlp -v -F --js-runtimes "deno:$env:PYDM_TEST_DENO" $yt 2>&1 | Select-Object -Last 45
     & $Python -m pip show yt-dlp yt-dlp-ejs 2>&1 | Select-String "Name|Version"
 }
+
+# --- search inside videos: real speech -> bundled whisper -> real model (checksum) -> search
+$speech = Join-Path $tmp "pydm-speech"
+New-Item -ItemType Directory -Force $speech | Out-Null
+$wav = Join-Path $speech "lecture.wav"
+Add-Type -AssemblyName System.Speech
+$tts = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$tts.SetOutputToWaveFile($wav)
+$tts.Speak("Welcome back everyone. Today we will talk about gradient descent. The learning rate decides how big each step is.")
+$tts.Dispose()
+$vid = Join-Path $speech "lecture.mp4"
+& (Join-Path $dir "ffmpeg\ffmpeg.exe") -v error -y -f lavfi -i "color=c=0x224488:s=640x360:r=10" -i $wav -shortest -c:v libx264 -c:a aac -pix_fmt yuv420p $vid
+$env:PYDM_TEST_WHISPER = Join-Path $dir "whisper\whisper-cli.exe"
+$env:PYDM_TEST_FFMPEG = Join-Path $dir "ffmpeg\ffmpeg.exe"
+$sr = & $Python -c @"
+import sys, os, time
+sys.path.insert(0, r'$root')
+from pydm.core import transcript as tr
+t0 = time.time()
+tr.download_model('base')
+segs, lang = tr.transcribe(r'$vid', os.environ['PYDM_TEST_FFMPEG'], os.environ['PYDM_TEST_WHISPER'], tr.model_file('base'))
+idx = tr.TranscriptIndex(os.path.join(r'$speech', 't.db'))
+idx.add(r'$vid', segs, lang, 'base')
+hits = idx.search('gradient')
+print('TEXT', ' | '.join(s[2] for s in segs))
+print('HITS', len(hits), hits[0][2] if hits else -1, lang, round(time.time() - t0))
+"@ 2>&1 | Out-String
+Write-Host $sr.Trim()
+Check "search inside videos: real speech transcribed by the bundled engine and found" ($sr -match "HITS [1-9]\d* (\d+) ") $(if ($Matches) { "at $([int]$Matches[1] / 1000)s" })
 
 # --- phone remote: firewall rule for the local network (CI runs elevated, so no UAC prompt)
 & $Python -c "import sys, time; sys.path.insert(0, r'$root'); from pydm.core import remote as r; r.request_firewall_rule(9615); time.sleep(5); sys.exit(0 if r.firewall_rule_ok(9615) else 1)"

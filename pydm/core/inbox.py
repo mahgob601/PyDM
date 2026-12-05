@@ -20,7 +20,8 @@ from .log import log, safe_url
 URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
 ACK_TAG = "pydm_ack"
 MAX_LINKS = 30              # per 10 minutes
-STREAM_TIMEOUT = 90         # ntfy sends a keepalive every ~45 s
+STREAM_TIMEOUT = 90
+ALLOW_PRIVATE = False       # tests only: their servers live on 127.0.0.1         # ntfy sends a keepalive every ~45 s
 
 
 def new_topic():
@@ -121,6 +122,16 @@ class Inbox:
                 self._ack("PyDM: too many links", "Wait a few minutes and share again.")
                 break
             self.recent.append(now)
+            from .util import is_private_host
+            try:
+                local = is_private_host(urllib.parse.urlsplit(u).hostname or "")
+            except Exception:  # noqa: BLE001
+                local = True
+            if local and not ALLOW_PRIVATE:
+                log.warning("share inbox: refused local-network link %s", safe_url(u))
+                self._ack("PyDM: link refused", "Links into your home network can't be sent "
+                                                "from outside it.")
+                continue
             old = self.m.find_url(u)
             if old is not None:                      # e.g. re-delivered after a restart
                 self._ack("Already in PyDM", old.filename or u)

@@ -157,6 +157,7 @@ class RemoteServer:
         class Handler(BaseHTTPRequestHandler):
             server_version = "PyDM"
             sys_version = ""
+            timeout = 60                      # slow or stalled phones can't pin threads
 
             def _send(self, code, body, ctype="application/json"):
                 data = body if isinstance(body, bytes) else (

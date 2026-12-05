@@ -16,7 +16,7 @@
 
   const host = document.createElement("pydm-xray");
   host.style.cssText = "position:absolute;top:0;left:0;width:0;height:0;z-index:2147483647;";
-  const root = host.attachShadow({ mode: "open" });
+  const root = host.attachShadow({ mode: "closed" });
   root.innerHTML = `<style>
   .card{position:absolute;width:300px;box-sizing:border-box;padding:12px 13px 11px;border-radius:14px;
     background:#11141c;color:#e7e9f0;border:1px solid #262b39;box-shadow:0 14px 40px rgba(0,0,0,.45);
@@ -110,6 +110,7 @@
       const btn = root.getElementById("dl");
       btn.onclick = (e) => {
         e.stopPropagation();
+        if (!e.isTrusted) return;            // only a real click — never the page's script
         B.runtime.sendMessage({ type: "xray-download", url }, (res) => {
           btn.className = res && res.ok ? "sent" : "";
           btn.textContent = res && res.ok ? "Sent to PyDM ✓" : "Couldn't send";

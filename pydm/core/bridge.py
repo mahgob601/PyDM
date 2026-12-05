@@ -64,6 +64,8 @@ class Bridge:
         now = time.monotonic()
         key = origin + bucket
         with self._lock:
+            if len(self._hits) > 1000:            # bounded: forget idle origins
+                self._hits = {k: v for k, v in self._hits.items() if v and now - v[-1] < 60}
             hits = [t for t in self._hits.get(key, []) if now - t < 60]
             ok = len(hits) < limit
             if ok:
@@ -78,6 +80,7 @@ class Bridge:
         class Handler(BaseHTTPRequestHandler):
             server_version = "PyDM"
             sys_version = ""
+            timeout = 30                      # a stalled client can't hold a thread forever
 
             def _host_ok(self):
                 host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()

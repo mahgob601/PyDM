@@ -6,6 +6,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("root"); ap.add_argument("port", type=int)
 ap.add_argument("--per-conn", type=float, default=0, help="KB/s per connection, 0=unlimited")
 ap.add_argument("--global-rate", type=float, default=0, help="KB/s for whole server")
+ap.add_argument("--per-ip", type=float, default=0,
+                help="KB/s per client address (simulates one home internet line each)")
 ap.add_argument("--max-conns", type=int, default=0, help="concurrent transfers, then 503")
 ap.add_argument("--slow", type=float, default=0, help="fraction of slow connections")
 ap.add_argument("--latency", type=float, default=0, help="ms before each response")
@@ -21,6 +23,27 @@ active = 0
 hung = 0
 lock = threading.Lock()
 g_tokens, g_last = 0.0, time.monotonic()
+
+
+ip_buckets = {}
+
+
+def ip_take(ip, n):
+    """Token bucket per client IP: each 'internet line' has its own capacity."""
+    if A.per_ip <= 0:
+        return
+    rate = A.per_ip * 1024
+    while True:
+        with lock:
+            now = time.monotonic()
+            tok, last = ip_buckets.get(ip, (0.0, now))
+            tok = min(rate * 0.2, tok + (now - last) * rate)
+            if tok >= n:
+                ip_buckets[ip] = (tok - n, now)
+                return
+            ip_buckets[ip] = (tok, now)
+            wait = (n - tok) / rate
+        time.sleep(min(wait, 0.05))
 
 
 def global_take(n):
@@ -52,6 +75,11 @@ class H(http.server.BaseHTTPRequestHandler):
         if A.latency:
             time.sleep(A.latency / 1000)
         path = self.path.split("?")[0]
+        if path == "/to":                     # open redirect, for redirect-safety tests
+            import urllib.parse as up
+            loc = (up.parse_qs(up.urlsplit(self.path).query).get("u") or ["/"])[0]
+            self.send_response(302); self.send_header("Location", loc)
+            self.send_header("Content-Length", "0"); self.end_headers(); return
         if path.startswith("/redir"):
             self.send_response(302); self.send_header("Location", "/big.zip")
             self.send_header("Content-Length", "0"); self.end_headers(); return
@@ -102,7 +130,7 @@ class H(http.server.BaseHTTPRequestHandler):
                         except OSError:
                             break
                     return
-                if rate <= 0 and A.global_rate <= 0:
+                if rate <= 0 and A.global_rate <= 0 and A.per_ip <= 0:
                     self.wfile.flush()
                     self.connection.sendfile(f, s, e - s + 1)
                     return
@@ -110,6 +138,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 while left > 0:
                     b = f.read(min(16384, left))
                     global_take(len(b))
+                    ip_take(self.client_address[0], len(b))
                     self.wfile.write(b); left -= len(b); sent += len(b)
                     if rate > 0:
                         ahead = sent / (rate * 1024) - (time.monotonic() - t0)
