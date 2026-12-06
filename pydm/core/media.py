@@ -379,6 +379,11 @@ def run_ytdlp(d):
             "retries": 10, "fragment_retries": 10}
     if ff:
         opts["ffmpeg_location"] = ff
+        try:     # yt-dlp's "can ffmpeg cut a part?" check ignores ffmpeg_location and only
+            from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor   # looks on PATH;
+            FFmpegPostProcessor._ffmpeg_location.set(ff)   # its own CLI sets this (per thread)
+        except (ImportError, AttributeError):
+            pass
     name, path = js_runtime()
     if name:
         opts["js_runtimes"] = {name: {"path": path}}

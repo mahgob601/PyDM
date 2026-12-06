@@ -726,6 +726,9 @@ class MainWindow(QMainWindow):
         new.clicked.connect(lambda: self.open_new())
         head.addWidget(new)
         lay.addLayout(head)
+        # narrow windows: these lose their words (icons + tooltips stay), last first
+        self._head_btns = [(b, b.text()) for b in (batch, grab, video, said, new)]
+        self.title.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
 
         bar = QHBoxLayout()
         bar.setSpacing(6)
@@ -902,8 +905,10 @@ class MainWindow(QMainWindow):
         for key, b in self.nav.items():
             b.set_count(0 if key == "stats" else sum(1 for d in items if matches_view(d, key)))
         titles = dict((k, t) for k, t, _ in VIEWS)
-        self.title.setText(titles.get(self.view, self.view[4:] if self.view.startswith("cat:")
-                                      else ""))
+        title = titles.get(self.view, self.view[4:] if self.view.startswith("cat:") else "")
+        if title != self.title.text():
+            self.title.setText(title)
+            QTimer.singleShot(0, self._fit_header)
         running = [d for d in items if d.is_running()]
         total_speed = sum(d.speed for d in running)
         shown = self.proxy.rowCount()
@@ -1527,6 +1532,22 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.details.setVisible(self.width() >= 1240)
+        QTimer.singleShot(0, self._fit_header)
+
+    def _fit_header(self):
+        """Keep the page title whole: drop button words before squeezing it."""
+        btns = getattr(self, "_head_btns", None)
+        host = self.title.parentWidget()
+        if not btns or host is None:
+            return
+        for b, text in btns:
+            b.setText(text)
+        room = host.width() - 48 - self.title.sizeHint().width() - 24
+        for b, _ in btns:
+            used = sum(x.sizeHint().width() + 8 for x, _ in btns)
+            if used <= room:
+                break
+            b.setText("")
 
     def closeEvent(self, e):
         if not self._quitting and self.tray and self.m.settings["close_to_tray"]:

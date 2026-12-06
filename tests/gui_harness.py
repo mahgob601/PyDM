@@ -71,6 +71,17 @@ def s1():
         sp.height() >= 30 and card.height() >= card.sizeHint().height() - 2 and visible,
         f"spark {sp.height()}px, card {card.height()}/{card.sizeHint().height()}px"]
     shot(w, "main_small")
+    for width in (960, 900):
+        w.resize(width, 600)
+        for _ in range(3):
+            app.processEvents()
+        t = w.title
+        checks[f"page title not cut off at {width}px wide"] = [
+            t.width() >= t.sizeHint().width() and all(
+                b.geometry().right() <= b.parentWidget().width() for b, _ in w._head_btns),
+            f"title {t.width()}/{t.sizeHint().width()}px, words kept on "
+            f"{[x for b, x in w._head_btns if b.text()]}"]
+    shot(w, "main_narrow")
     w.resize(1400, 880)
     app.processEvents()
     if IS_WIN:

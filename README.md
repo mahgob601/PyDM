@@ -230,6 +230,10 @@ python tests/run_all.py --suites core,preview    # a selection
 **Diagnostics:** `%USERPROFILE%\.pydm\logs\pydm.log`, or Settings → Updates → **Copy diagnostics**.
 
 ## What's new
+**4.5.2**
+- Downloading part of a video works with the ffmpeg that comes with PyDM (it wrongly said ffmpeg wasn't installed)
+- The page title no longer gets cut off on narrow windows; extra buttons shrink to icons instead
+
 **4.5.1**
 - YouTube videos with several audio tracks download in their original language (not an auto-dubbed one), and you can pick another language in the Video window
 

@@ -1069,6 +1069,27 @@ def suite_media(t):
         t.check(f"only part of a video ({'exact' if exact else 'fast'} cut): 5s→9s",
                 dur is not None and abs(dur - 4) <= tol and "[0m05s-0m09s]" in c.filename,
                 f"{c.status} {c.filename} duration={dur} {c.error or ''}")
+    # like the Windows install: ffmpeg only in PyDM's own folder, not on PATH
+    import shutil as _sh
+    own = t.dir("own-ffmpeg")
+    for exe in (t.ff, t.ffprobe):
+        _sh.copy(exe, own)
+    real_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = os.environ.get("SystemRoot", "C:\\Windows") + "\\System32" if IS_WIN else os.pathsep.join(   # no ffmpeg anywhere on PATH
+        x for x in real_path.split(os.pathsep)
+        if not os.path.exists(os.path.join(x, os.path.basename(t.ff))))
+    try:
+        m.update_settings({"ffmpeg_path": os.path.join(own, os.path.basename(t.ff))})
+        from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor as _FP
+        _FP._version_cache, _FP._features_cache = {None: None}, {}   # forget earlier lookups
+        c = m.add_clip(V + "movie720.mp4", "clip-own", 5, 9)
+        t.wait(m, c, 120)
+        t.check("only part of a video when ffmpeg isn't on PATH (bundled ffmpeg)",
+                c.status == "Completed" and os.path.getsize(c.path) > 10_000,
+                f"{c.status} {c.error or ''}")
+    finally:
+        os.environ["PATH"] = real_path
+        m.update_settings({"ffmpeg_path": ""})
     try:
         media.check_clip(media.parse_time("2:00"), media.parse_time("1:00"))
         bad = False
