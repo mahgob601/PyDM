@@ -230,6 +230,9 @@ python tests/run_all.py --suites core,preview    # a selection
 **Diagnostics:** `%USERPROFILE%\.pydm\logs\pydm.log`, or Settings → Updates → **Copy diagnostics**.
 
 ## What's new
+**4.5.3**
+- After PyDM updates, the browser buttons in tabs that were already open say "refresh this page" instead of silently doing nothing
+
 **4.5.2**
 - Downloading part of a video works with the ffmpeg that comes with PyDM (it wrongly said ffmpeg wasn't installed)
 - The page title no longer gets cut off on narrow windows; extra buttons shrink to icons instead

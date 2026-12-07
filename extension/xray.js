@@ -111,11 +111,18 @@
       btn.onclick = (e) => {
         e.stopPropagation();
         if (!e.isTrusted) return;            // only a real click — never the page's script
-        B.runtime.sendMessage({ type: "xray-download", url }, (res) => {
-          btn.className = res && res.ok ? "sent" : "";
-          btn.textContent = res && res.ok ? "Sent to PyDM ✓" : "Couldn't send";
-          setTimeout(hide, 1400);
-        });
+        try {
+          if (!B.runtime?.id) throw new Error("extension reloaded");
+          B.runtime.sendMessage({ type: "xray-download", url }, (res) => {
+            const lost = B.runtime.lastError || res === undefined;
+            btn.className = res && res.ok ? "sent" : "";
+            btn.textContent = res && res.ok ? "Sent to PyDM ✓" : lost ? "Refresh the page and try again" : "Couldn't send";
+            setTimeout(hide, lost ? 3000 : 1400);
+          });
+        } catch {
+          btn.textContent = "PyDM updated — refresh this page";
+          setTimeout(hide, 3000);
+        }
       };
     });
   }

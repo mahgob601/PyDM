@@ -197,6 +197,15 @@ const offlineLabel = await (async () => { await page.hover("#v"); await sleep(30
   return sh("pydm-overlay", "button span", function () { return this.textContent; }); })();
 check("video button reports PyDM offline", offlineLabel === "PyDM isn't running", offlineLabel);
 
+// 11) PyDM updated -> the extension reloads under an open tab: the old button must say what to do
+await sleep(2700);
+await sw.evaluate(() => chrome.runtime.reload()).catch(() => {});
+await sleep(2500);
+await page.hover("#v"); await sleep(300);
+await shClick("pydm-overlay", "button"); await sleep(800);
+const staleLabel = await sh("pydm-overlay", "button span", function () { return this.textContent; });
+check("after an extension update, the old button asks to refresh the page", /refresh/i.test(staleLabel || ""), staleLabel);
+
 await browser.close();
 const passed = results.filter((r) => r[1]).length;
 console.log(`\nSUMMARY: ${passed} / ${results.length} passed`);

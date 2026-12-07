@@ -46,11 +46,22 @@
     b.addEventListener("click", (e) => {
       e.preventDefault(); e.stopPropagation();
       if (!e.isTrusted) return;              // only a real click — never the page's script
-      B.runtime.sendMessage({ type: "video-button", candidates: candidates(v) }, (r) => {
-        b.className = "show " + (r && r.ok ? "sent" : "err");
-        b.querySelector("span").textContent = r && r.ok ? "Sent to PyDM" : (r && r.offline ? "PyDM isn't running" : "Not sent");
-        setTimeout(() => { b.className = ""; b.querySelector("span").textContent = "Download video"; }, 2500);
-      });
+      const say = (cls, text, ms = 2500) => {
+        b.className = "show " + cls;
+        b.querySelector("span").textContent = text;
+        setTimeout(() => { b.className = ""; b.querySelector("span").textContent = "Download video"; }, ms);
+      };
+      try {
+        // after PyDM (and so the extension) updates, tabs that were already open lose their
+        // link to the extension until they're refreshed
+        if (!B.runtime?.id) throw new Error("extension reloaded");
+        B.runtime.sendMessage({ type: "video-button", candidates: candidates(v) }, (r) => {
+          if (B.runtime.lastError || r === undefined) return say("err", "Refresh the page and try again", 4000);
+          say(r && r.ok ? "sent" : "err", r && r.ok ? "Sent to PyDM" : (r && r.offline ? "PyDM isn't running" : (r && r.error) || "Not sent"));
+        });
+      } catch {
+        say("err", "PyDM updated — refresh this page", 5000);
+      }
     });
     const show = () => { place(v, b); b.classList.add("show"); };
     const hide = () => setTimeout(() => { if (!b.matches(":hover")) b.classList.remove("show"); }, 1500);
