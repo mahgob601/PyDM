@@ -51,6 +51,8 @@ def status_text(d):
             return "Threat", C["danger"]
         if lvl == "caution":
             return "Review", C["warn"]
+        if d.kind == "torrent" and (d.torrent or {}).get("seeding"):
+            return "Sharing", C["accent2"]
         return "Done", C["success"]
     if d.status == "Downloading":
         return f"{d.progress * 100:.0f}%", C["accent2"]
@@ -228,6 +230,29 @@ class DownloadDelegate(QStyledItemDelegate):
     @staticmethod
     def _meta(d):
         done, total = d.downloaded, d.total
+        if d.kind == "torrent":
+            t = d.torrent or {}
+            peers = f"{t.get('peers') or 0} peers ({t.get('seeds') or 0} complete)"
+            up = t.get("upload_rate") or 0
+            if d.status == "Completed" and t.get("seeding"):
+                ratio = (t.get("uploaded") or 0) / max(1, total or 1)
+                return (f"{human_size(total)}   ·   sharing ↑ {human_size(up)}/s   ·   "
+                        f"ratio {ratio:.2f}   ·   {t.get('peers') or 0} peers", C["muted"])
+            if d.status == "Getting info":
+                return "Getting the file list from other people…   ·   " + peers, C["muted"]
+            if d.status == "Checking":
+                return "Checking the pieces already on disk…", C["info"]
+            if d.status == "Waiting for VPN":
+                return "Paused until your VPN connects — torrents only run through it", C["warn"]
+            if d.status == "Downloading":
+                parts = [f"{human_size(done)} of {human_size(total)}" if total else
+                         human_size(done), f"↓ {human_size(d.speed)}/s", f"↑ {human_size(up)}/s"]
+                if d.eta is not None:
+                    parts.append(f"{human_time(d.eta)} left")
+                elif d.speed < 1024:
+                    parts.append("looking for people sharing it…")
+                parts.append(peers)
+                return "   ·   ".join(parts), C["muted"]
         if d.status == "Completed":
             where = os.path.basename(os.path.dirname(d.path or "")) or ""
             return (f"{human_size(total)}   ·   {time_ago(d.finished)}"
@@ -245,6 +270,11 @@ class DownloadDelegate(QStyledItemDelegate):
             return "Verifying integrity & scanning for threats…", C["info"]
         if d.status == "Connecting":
             return "Connecting…", C["muted"]
+        if d.status == "Checking pieces":
+            return "Checking every piece against its fingerprint…", C["info"]
+        if d.status == "Repairing":
+            return (f"Self-healing: fetching damaged parts again   ·   "
+                    f"{human_size(d.speed)}/s", C["warn"])
         if d.status == "Downloading":
             exp = d.expected_total
             parts = [f"{human_size(done)} of {'~' if d.kind == 'hls' else ''}{human_size(exp)}"

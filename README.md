@@ -6,6 +6,8 @@ safety, and it does a lot that IDM can't:
 - **Faster downloads:** up to 32 connections per file, tuned automatically, with several mirrors at once
 - **Videos from YouTube and 1,800+ sites:** up to 4K, MP3, or just the part you want
 - **Watch while it downloads:** jump anywhere in the video and PyDM fetches that part first
+- **Torrents:** magnet links and .torrent files in the same list, with a "only through my VPN" switch
+- **Self-healing downloads:** damaged parts are found and only those are downloaded again
 - **Search inside your videos:** type a word and jump to the second it was said, all offline
 - **Lecture to PDF:** turn a recorded lecture into a PDF of its slides
 - **Two internet lines at once:** Wi-Fi + Ethernet, or Wi-Fi + phone hotspot, added together
@@ -23,6 +25,8 @@ safety, and it does a lot that IDM can't:
 - [Connect your browser](#connect-your-browser)
 - [Features](#features)
 - [Search inside your videos](#search-inside-your-videos)
+- [Torrents](#torrents)
+- [Self-healing downloads](#self-healing-downloads)
 - [Two internet lines at once](#two-internet-lines-at-once)
 - [Phone setup](#phone-setup)
 - [Wake to download](#wake-to-download)
@@ -115,6 +119,45 @@ the speech model (60 MB to 574 MB, depending on the accuracy you pick) and refus
 SHA-256 matches the published one. Choose **Better** for Arabic or strong accents. A video takes about
 a fifth of its length on a modern PC. You can also right-click any finished video → **Make searchable**.
 
+## Torrents
+Paste a magnet link (or press **Ctrl+O** for a .torrent file), pick the files you want and click
+**Download**. Clicking a magnet link or downloading a .torrent file in Chrome opens it in PyDM too.
+On Windows you can make PyDM the app for magnet links in Settings → **Torrents**.
+
+- **Pick files:** see what's inside first and download only the parts you want.
+- **Watch while it downloads:** turn on "Download in order", then use Preview. Jumping ahead
+  fetches that part first.
+- **Sharing:** after it finishes, PyDM shares the torrent until you've uploaded 1× its size or
+  for 60 minutes, whichever comes first. Change both in Settings → Torrents, or right-click →
+  **Stop sharing**.
+- **Privacy:** everyone sharing a torrent can see your IP address. Turn on **Only through my
+  VPN**: torrents are tied to the VPN connection, so they can't fall back to your normal internet,
+  and they pause the moment the VPN drops. No router ports are opened unless you allow it.
+- **Safety:** every piece is checked against the torrent's own fingerprints, file names can't
+  escape the download folder, and a program hidden among videos is flagged as a threat (and never
+  shared). Magnet links shared from your phone wait, paused, until you start them on the PC.
+
+Use it for things you're allowed to download: Linux images, game updates, public-domain films,
+course material shared that way.
+
+## Self-healing downloads
+PyDM checks what arrived and fetches only the damaged parts again, with no button to press:
+
+- **After a crash or power cut:** on resume, the last bytes written before the stop are compared
+  with the server, and anything that didn't reach the disk properly is downloaded again.
+- **Piece fingerprints:** many big download sites (Debian, openSUSE, LibreOffice, Fedora mirrors)
+  publish a fingerprint for every few MB. PyDM finds them, so a corrupted part (a bad proxy, a
+  flaky mirror) is found exactly and only that part is downloaded again.
+- **ZIP files:** every file inside a zip carries its own CRC. A damaged one is downloaded again
+  on its own.
+- **Checksum mismatch:** when the file doesn't match a published checksum and there's no way to
+  tell which part is wrong, PyDM downloads it once more and tells you where the first copy differed.
+- **Mirrors** are spot-checked against the main server; one serving different data is skipped.
+- **Tamper alert:** if a link you downloaded before gives you a different file with the same name
+  and size, the security report tells you.
+
+The security report lists everything that was repaired.
+
 ## Two internet lines at once
 Settings → **Speed** → **Use all my internet connections at once**. Then connect a second line,
 for example an Ethernet cable as well as Wi-Fi, or your phone by USB with tethering on. The page
@@ -163,6 +206,8 @@ which case it stays awake. Laptops should stay plugged in with the lid open.
 - Link X-ray never touches your own network, even when a link redirects there, and links shared from outside can't point into your home network.
 - The speech engine and its model are verified by checksum. The engine runs offline, and search text can't be used to inject queries.
 - Every local server drops clients that stall, so a stuck connection can't tie it up.
+- Torrents: file names can't leave the download folder; magnet links can't make PyDM contact
+  devices on your home network; torrents can be locked to your VPN.
 - The phone remote uses plain HTTP on your Wi-Fi. On a network you don't trust, such as a café, keep it off.
 - Cookies and secret headers are never written to disk, and the diagnostic log blanks tokens and passwords.
 
@@ -230,6 +275,10 @@ python tests/run_all.py --suites core,preview    # a selection
 **Diagnostics:** `%USERPROFILE%\.pydm\logs\pydm.log`, or Settings → Updates → **Copy diagnostics**.
 
 ## What's new
+**4.6**
+- Torrents: magnet links and .torrent files, file picker, watch while downloading, sharing limits, "only through my VPN"
+- Self-healing downloads: crash-damaged data, piece fingerprints (metalink), zip CRC repair, checksum re-download, mirror spot-checks, tamper alerts
+
 **4.5.3**
 - After PyDM updates, the browser buttons in tabs that were already open say "refresh this page" instead of silently doing nothing
 

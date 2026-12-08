@@ -18,6 +18,8 @@ STATUS_STYLE = {   # text color, chip background alpha
     "Downloading": C["accent2"], "Connecting": C["accent2"], "Verifying": C["info"],
     "Extracting": C["info"], "Retrying": C["warn"], "Merging": C["info"],
     "Queued": C["muted"], "Paused": C["warn"], "Completed": C["success"], "Error": C["danger"],
+    "Getting info": C["accent2"], "Checking": C["info"], "Waiting for VPN": C["warn"],
+    "Repairing": C["warn"], "Checking pieces": C["info"],
 }
 LEVEL_COLORS = {"safe": C["success"], "info": C["info"], "caution": C["warn"],
                 "danger": C["danger"]}
@@ -64,6 +66,7 @@ ICONS = {
     "arrow-down": '<path d="M12 5v14M6 13l6 6 6-6"/>',
     "inbox": '<path d="M4 13l2.5-7.5h11L20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 13h4.5l1.5 2.5h4l1.5-2.5H20"/>',
     "lock": '<rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    "magnet": '<path d="M6 3v8a6 6 0 0 0 12 0V3h-4v8a2 2 0 0 1-4 0V3z"/><path d="M6 7h4M14 7h4"/>',
     "mic": '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
     "broom": '<path d="M19 4l-7.5 7.5M8 10.5l5.5 5.5M8 10.5c-2.5 0-4.5 2-4.5 4.5V20h5c2.5 0 4.5-2 4.5-4.5"/>',
 }

@@ -7,7 +7,7 @@ import time
 from PySide6.QtCore import (QAbstractListModel, QItemSelectionModel, QModelIndex, QSettings,
                             QSortFilterProxyModel, Qt, QTimer)
 from PySide6.QtGui import QAction, QCursor, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                                QInputDialog, QLabel, QProgressBar, QLayout, QLineEdit, QListView, QMainWindow, QMenu,
                                QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
@@ -420,6 +420,8 @@ class DetailsPanel(QFrame):
         self._update_security(d)
 
     def _update_connections(self, d):
+        if d.kind == "torrent":
+            return self._update_torrent(d)
         running = d.is_running() and d.status == "Downloading"
         rows = d.worker_stats() if running else []
         self.conn_bars.set_rows(rows)
@@ -464,6 +466,43 @@ class DetailsPanel(QFrame):
             bits.append("Shown while downloading." if d.status != "Completed" else
                         "Download finished.")
         self.conn_caption.setText(" ".join(b for b in bits if b))
+
+    def _update_torrent(self, d):
+        t = d.torrent or {}
+        self.conn_bars.set_rows([])
+        seeding = d.status == "Completed" and t.get("seeding")
+        self.conn_mode.setText("Sharing" if seeding else
+                               f"{t.get('peers') or 0} peers" if d.is_running() else "Torrent")
+        self.conn_mode.setStyleSheet(chip_style(C["accent2"]))
+        bits = []
+        if d.is_running() or seeding:
+            bits.append(f"Connected to {t.get('peers') or 0} people, {t.get('seeds') or 0} of "
+                        "them have the whole thing.")
+            if t.get("availability") is not None and d.status == "Downloading":
+                av = t["availability"]
+                bits.append(f"Copies available: {av:.1f}" + (
+                    " — some parts may be missing until more people join." if av < 1 else "."))
+        up = t.get("uploaded") or 0
+        if up or seeding:
+            bits.append(f"You've shared {human_size(up)} (ratio "
+                        f"{up / max(1, d.total or 1):.2f}).")
+        s = self.win.m.settings
+        if seeding:
+            lim = []
+            if float(s.get("torrent_seed_ratio") or 0) > 0:
+                lim.append(f"ratio {float(s['torrent_seed_ratio']):g}")
+            if float(s.get("torrent_seed_minutes") or 0) > 0:
+                lim.append(f"{int(s['torrent_seed_minutes'])} minutes")
+            bits.append("Stops sharing at " + " or ".join(lim) + ".")
+        if t.get("count"):
+            bits.append(f"{t['count']} file{'s' if t['count'] != 1 else ''}.")
+        sess = self.win.m._torrents
+        if s.get("torrent_vpn_only"):
+            bits.append(f"Only through your VPN ({sess.vpn})." if sess and sess.vpn else
+                        "Only through your VPN — waiting for it to connect.")
+        else:
+            bits.append("Your IP address is visible to the people you share with.")
+        self.conn_caption.setText(" ".join(bits))
 
     def _update_security(self, d):
         sec = d.security
@@ -850,6 +889,7 @@ class MainWindow(QMainWindow):
         for seq, cb in ((QKeySequence.New, self.open_new), ("Ctrl+B", self.open_batch),
                         ("Ctrl+Shift+V", self.open_video), ("Ctrl+G", self.open_grabber),
                         ("Ctrl+Shift+F", self.open_video_search),
+                        ("Ctrl+O", lambda: self.open_torrent()),
                         (QKeySequence.Find, self.search.setFocus),
                         ("Ctrl+,", self.open_settings), (QKeySequence.Delete, self._delete_key),
                         ("Space", self._toggle_selected), ("Return", self._open_selected),
@@ -985,6 +1025,9 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             return
         kind = item.get("type", "add")
+        if kind == "open":
+            self.open_link(item["link"])
+            return
         if kind == "media":
             self.show_window()
             VideoDialog(self, self.m, item["page_url"], item.get("candidates"),
@@ -994,6 +1037,9 @@ class MainWindow(QMainWindow):
         if kind == "batch":
             self.show_window()
             GrabberDialog(self, self.m, links=item["links"], referrer=item.get("referrer")).exec()
+            return
+        if self._is_torrent(item["url"]):
+            self.open_torrent(item["url"], item.get("referrer"), item.get("cookies"), "browser")
             return
         if self.m.settings["confirm_browser_downloads"]:
             self.show_window()
@@ -1204,6 +1250,15 @@ class MainWindow(QMainWindow):
         if not text or text == self._last_clip:
             return
         self._last_clip = text
+        if (text.lower().startswith("magnet:?") and "\n" not in text and
+                self.m.settings["monitor_clipboard"] and text != self._own_clip):
+            from ..core import torrent
+            if torrent.is_magnet(text) and not self.m.find_torrent(torrent.magnet_hash(text)):
+                name = torrent.magnet_name(text) or "Magnet link"
+                self.toasts.show("Magnet link copied", name, "info",
+                                 [("Download", lambda: self.open_torrent(text)),
+                                  ("Dismiss", lambda: None)])
+            return
         if (text == self._own_clip or not self.m.settings["monitor_clipboard"]
                 or "\n" in text or not is_http_url(text) or self.m.find_url(text)):
             return
@@ -1220,7 +1275,19 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, e):
         md = e.mimeData()
+        if md.hasUrls():
+            files = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+            tors = [f for f in files if f.lower().endswith(".torrent")]
+            if tors:
+                for f in tors[:10]:
+                    self.open_torrent(f)
+                return
         urls = [u.toString() for u in md.urls()] if md.hasUrls() else md.text().split()
+        mags = [u for u in urls if u.lower().startswith("magnet:?")]
+        if mags:
+            for u in mags[:10]:
+                self.open_torrent(u)
+            return
         urls = [u for u in urls if is_http_url(u)]
         if len(urls) == 1:
             self.open_new(urls[0])
@@ -1229,6 +1296,8 @@ class MainWindow(QMainWindow):
 
     def _paste_link(self):
         text = QApplication.clipboard().text().strip()
+        if text.lower().startswith("magnet:?") and "\n" not in text:
+            return self.open_torrent(text)
         urls = [u for u in text.split() if is_http_url(u)]
         if len(urls) > 1:
             self.open_batch("\n".join(urls))
@@ -1236,8 +1305,42 @@ class MainWindow(QMainWindow):
             self.open_new(urls[0] if urls else "")
 
     # ------------------------------------------------------------------ actions
+    def open_link(self, link):
+        """From the command line / a second copy of PyDM (magnet link or .torrent clicked)."""
+        self.show_window()
+        if link.lower().endswith(".torrent") and os.path.isfile(link):
+            return self.open_torrent(link)
+        if self._is_torrent(link):
+            return self.open_torrent(link)
+        if is_http_url(link):
+            return self.open_new(link)
+
+    def open_torrent(self, source="", referrer=None, cookies=None, origin="manual"):
+        from ..core import torrent
+        if not torrent.available():
+            self.toasts.show("Torrents aren't available", "The torrent engine isn't installed "
+                             "in this copy of PyDM.", "caution")
+            return
+        if not source:
+            source, _ = QFileDialog.getOpenFileName(self, "Open a .torrent file", "",
+                                                    "Torrent files (*.torrent)")
+            if not source:
+                return
+        from .torrents import TorrentDialog
+        self.show_window()
+        TorrentDialog(self, self.m, source, referrer, cookies, origin).exec()
+        self.tick()
+
+    @staticmethod
+    def _is_torrent(url):
+        from ..core import torrent
+        return torrent.is_magnet(url) or (is_http_url(url) and
+                                          torrent.looks_like_torrent_url(url))
+
     def open_new(self, url="", referrer=None, cookies=None, filename=None, source="manual",
                  origin=None):
+        if url and self._is_torrent(url):
+            return self.open_torrent(url, referrer, cookies, source)
         if not url:
             clip = QApplication.clipboard().text().strip()
             if is_http_url(clip) and "\n" not in clip:
@@ -1502,6 +1605,13 @@ class MainWindow(QMainWindow):
             add("Make searchable (what was said)", "mic", lambda: self.make_searchable(d))
         if can_preview(d) and d.status != "Completed":
             add("Preview now (play while downloading)", "play", lambda: self.preview(d))
+        if d.kind == "torrent":
+            if d.status == "Completed" and (d.torrent or {}).get("seeding"):
+                add("Stop sharing", "pause", lambda: self.m.stop_sharing(d))
+            elif d.status == "Completed":
+                add("Share again", "play", lambda: self.m.share_again(d))
+            add("Copy magnet link", "copy", lambda: self.copy_text(
+                (d.torrent or {}).get("magnet", ""), "Magnet link copied"))
         add("Show in folder", "folder", lambda: self.reveal(d))
         if d.extracted_to:
             add("Open extracted folder", "archive", lambda: reveal_in_folder(d.extracted_to))

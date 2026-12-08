@@ -7,13 +7,44 @@ Hardening:
   * each extension must be approved once in the app (pairing) before it can add downloads
   * JSON only, body size capped, per-origin rate limit
 """
+import hmac
 import json
+import os
 import queue
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .util import APP_NAME, VERSION, is_http_url
+from .util import APP_DIR, APP_NAME, VERSION, is_http_url
+
+HANDOFF_FILE = os.path.join(APP_DIR, "handoff.key")
+
+
+def read_handoff_key():
+    try:
+        with open(HANDOFF_FILE, encoding="ascii") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def hand_off(port, link, timeout=5):
+    """A second PyDM (started by clicking a magnet link) passes the link to the running one."""
+    import urllib.request
+    key = read_handoff_key()
+    if not key:
+        return False
+    req = urllib.request.Request(f"http://127.0.0.1:{int(port)}/handoff",
+                                 data=json.dumps({"link": link}).encode(),
+                                 headers={"Content-Type": "application/json",
+                                          "X-PyDM-Key": key})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as r:
+            return r.status == 200
+    except OSError:
+        return False
 
 EXT_SCHEMES = ("chrome-extension://", "moz-extension://", "safari-web-extension://")
 RATE_LIMIT = 30          # requests per origin per minute
@@ -74,8 +105,23 @@ class Bridge:
             return ok
 
     # ------------------------------------------------------------ server
+    def _new_handoff_key(self):
+        """Only programs running as this Windows user can read it (their own profile)."""
+        self.handoff_key = secrets.token_urlsafe(32)
+        try:
+            os.makedirs(APP_DIR, exist_ok=True)
+            tmp = HANDOFF_FILE + ".tmp"
+            with open(tmp, "w", encoding="ascii") as f:
+                f.write(self.handoff_key)
+            if os.name == "posix":
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, HANDOFF_FILE)
+        except OSError:
+            self.handoff_key = ""
+
     def start(self):
         bridge = self
+        self._new_handoff_key()
 
         class Handler(BaseHTTPRequestHandler):
             server_version = "PyDM"
@@ -137,7 +183,29 @@ class Bridge:
                 else:
                     self._reply(404, {"ok": False})
 
+            def _handoff(self):
+                """Links passed on by a second copy of PyDM (magnet link / .torrent opened)."""
+                key = self.headers.get("X-PyDM-Key") or ""
+                if not self._host_ok() or self.headers.get("Origin") or not bridge.handoff_key or \
+                        not hmac.compare_digest(key.encode(), bridge.handoff_key.encode()):
+                    return self._reply(403, {"ok": False})
+                try:
+                    length = min(int(self.headers.get("Content-Length") or 0), 64 * 1024)
+                    data = json.loads(self.rfile.read(length))
+                    link = str(data.get("link") or "")[:8192]
+                except (ValueError, AttributeError):
+                    return self._reply(400, {"ok": False})
+                from .torrent import is_magnet
+                ok = is_magnet(link) or is_http_url(link) or (
+                    link.lower().endswith(".torrent") and os.path.isfile(link))
+                if not ok:
+                    return self._reply(400, {"ok": False})
+                bridge.inbox.put({"type": "open", "link": link})
+                self._reply(200, {"ok": True})
+
             def do_POST(self):
+                if self.path == "/handoff":
+                    return self._handoff()
                 origin = self._guard()
                 if not origin:
                     return
@@ -177,7 +245,8 @@ class Bridge:
                     return self._reply(200, res)
                 if self.path == "/add":
                     url = str(data.get("url", ""))[:8192]
-                    if not is_http_url(url):
+                    from .torrent import is_magnet
+                    if not (is_http_url(url) or is_magnet(url)):
                         return self._reply(400, {"ok": False, "error": "invalid url"})
                     item = {"type": "add", "url": url, "referrer": ref,
                             "cookies": s("cookies", 16384), "filename": s("filename", 255),

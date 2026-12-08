@@ -19,7 +19,25 @@ def run_cli(url, out_dir, connections, name, checksum, mirrors=None, sequential=
         algo, _, value = checksum.partition(":")
         algo_value = (algo.lower().replace("-", ""), value.lower())
     low = url.lower().split("?")[0]
-    if clip:
+    from .core import torrent
+    if torrent.is_magnet(url) or low.endswith(".torrent"):
+        try:
+            if torrent.is_magnet(url):
+                d = m.add_torrent(url, save_dir=out_dir, source_tag="cli")
+            elif os.path.isfile(url):
+                with open(url, "rb") as f:
+                    d = m.add_torrent(f.read(), save_dir=out_dir, source_tag="cli")
+            else:
+                import urllib.request
+                with m.opener.open(urllib.request.Request(
+                        url, headers={"User-Agent": m.settings["user_agent"]}), timeout=30) as r:
+                    d = m.add_torrent(r.read(torrent.MAX_TORRENT_FILE + 1), save_dir=out_dir,
+                                      source_tag="cli", source_url=url)
+            m.update_settings({"torrent_seed_ratio": 0, "torrent_seed_minutes": 0})
+        except torrent.TorrentError as e:
+            print(e)
+            return 1
+    elif clip:
         from .core import media
         try:
             start, end = media.check_clip(media.parse_time(clip[0]), media.parse_time(clip[1]))
@@ -93,7 +111,30 @@ def run_cli(url, out_dir, connections, name, checksum, mirrors=None, sequential=
     return 2 if sec.get("level") == "danger" else 0
 
 
-def run_gui(start_hidden=False):
+def selftest(out):
+    """Which bundled parts load inside this build (used by the installer smoke test)."""
+    import json
+    res = {"version": VERSION}
+    try:
+        import libtorrent
+        from .core import torrent
+        res["libtorrent"] = libtorrent.__version__
+        s = libtorrent.session({"listen_interfaces": "127.0.0.1:0", "enable_dht": False})
+        res["torrent_session"] = s.listen_port() > 0
+        res["magnet_ok"] = torrent.magnet_hash("magnet:?xt=urn:btih:" + "ab" * 20) == "ab" * 20
+    except Exception as e:  # noqa: BLE001
+        res["libtorrent_error"] = str(e)
+    try:
+        import yt_dlp
+        res["yt_dlp"] = yt_dlp.version.__version__
+    except Exception as e:  # noqa: BLE001
+        res["yt_dlp_error"] = str(e)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(res, f)
+    return 0 if res.get("torrent_session") and res.get("yt_dlp") else 1
+
+
+def run_gui(start_hidden=False, open_link=None):
     from PySide6.QtCore import QLockFile, Qt
     from PySide6.QtGui import QFont, QGuiApplication
     from PySide6.QtWidgets import QApplication, QMessageBox
@@ -133,6 +174,18 @@ def run_gui(start_hidden=False):
     lock = QLockFile(os.path.join(APP_DIR, "pydm.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
+        if open_link:                            # clicked a magnet link: give it to the running one
+            from .core.bridge import hand_off
+            from .core.engine import DEFAULT_SETTINGS, SETTINGS_FILE
+            port = DEFAULT_SETTINGS["browser_port"]
+            try:
+                import json
+                with open(SETTINGS_FILE, encoding="utf-8") as f:
+                    port = json.load(f).get("browser_port", port)
+            except (OSError, ValueError):
+                pass
+            if hand_off(port, open_link):
+                return 0
         if not start_hidden:                     # sign-in autostart: just step aside quietly
             QMessageBox.information(None, APP_NAME, "PyDM is already running — look for its "
                                                     "icon in the system tray.")
@@ -150,6 +203,9 @@ def run_gui(start_hidden=False):
     win = MainWindow(manager, bridge, bridge_error)
     if not start_hidden:
         win.show()
+    if open_link:
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(600, lambda: win.open_link(open_link))
     rc = app.exec()
     manager.shutdown()
     if bridge:
@@ -204,10 +260,15 @@ def main():
     ap.add_argument("-n", "--name", help="output file name (CLI)")
     ap.add_argument("--checksum", help="verify, e.g. sha256:abc123… (CLI)")
     ap.add_argument("--hidden", action="store_true", help="start minimized to the tray")
+    ap.add_argument("--selftest", metavar="FILE", help=argparse.SUPPRESS)
+    ap.add_argument("--open", dest="open_link", metavar="LINK",
+                    help="open a magnet link, .torrent file or download link")
     args = ap.parse_args()
+    if args.selftest:
+        sys.exit(selftest(args.selftest))
     if args.cli:
         sys.exit(run_cli(args.cli, args.output, max(0, min(64, args.connections)), args.name,
                          args.checksum, args.mirror, args.stream, args.extract, args.video,
                          args.quality, (args.clip_from, args.clip_to)
                          if args.clip_from or args.clip_to else None))
-    sys.exit(run_gui(args.hidden))
+    sys.exit(run_gui(args.hidden, args.open_link))

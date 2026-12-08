@@ -35,8 +35,19 @@ def ext(name):
     return os.path.splitext(name or "")[1].lower()
 
 
+def view(d):
+    """Torrents play their main video file."""
+    if getattr(d, "kind", "") == "torrent":
+        from . import torrent
+        return torrent.TorrentView(d)
+    return d
+
+
 def can_preview(d):
     """Direct video/audio files whose size is known and that support ranges."""
+    if d.kind == "torrent":
+        from . import torrent
+        return torrent.can_preview(d) and d.status in ("Downloading", "Completed")
     return (d.kind == "file" and ext(d.filename) in MEDIA_EXTS and
             (d.status == "Completed" or (d.total and d.resumable)))
 
@@ -96,7 +107,7 @@ class PreviewServer:
 
     def open_at(self, target, seconds=0):
         """Play a download or a file on disk, starting at `seconds`."""
-        d = self.local_file(target) if isinstance(target, str) else target
+        d = self.local_file(target) if isinstance(target, str) else view(target)
         seconds = max(0, int(seconds))
         vlc = vlc_path()
         if ext(d.filename) not in BROWSER_PLAYABLE and vlc:
@@ -120,6 +131,7 @@ class PreviewServer:
         return self.server.server_address[1]
 
     def stream_url(self, d):
+        d = view(d)
         port = self.ensure()
         return f"http://127.0.0.1:{port}/{self.secret}/{d.id}/" + urllib.parse.quote(
             d.filename or "file")
@@ -130,8 +142,9 @@ class PreviewServer:
 
     def open(self, d):
         """Start playback in the best available player. Returns what was used."""
+        d = view(d)
         if d.status != "Completed" and not d.is_running():
-            self.m.resume(d)                       # previewing a paused download resumes it
+            self.m.resume(getattr(d, "d", d))     # previewing a paused download resumes it
         e = ext(d.filename)
         vlc = vlc_path()
         if e not in BROWSER_PLAYABLE and vlc:
@@ -171,7 +184,8 @@ class PreviewServer:
                 parts = urllib.parse.urlsplit(self.path).path.strip("/").split("/", 2)
                 if len(parts) < 3 or not hmac.compare_digest(parts[0], srv.secret):
                     return None, None
-                return (srv.m.get(parts[1]) or srv.local.get(parts[1]),
+                d = srv.m.get(parts[1])
+                return (view(d) if d is not None else srv.local.get(parts[1]),
                         urllib.parse.unquote(parts[2]))
 
             def do_HEAD(self):

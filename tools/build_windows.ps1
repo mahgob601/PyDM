@@ -20,6 +20,7 @@ if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 & $Python -m PyInstaller --noconfirm --clean --windowed --name PyDM `
     --icon (Join-Path $root "installer\pydm.ico") `
     --collect-submodules pydm --collect-submodules yt_dlp --collect-all yt_dlp_ejs `
+    --collect-all libtorrent `
     --distpath (Join-Path $build "dist") --workpath (Join-Path $build "work") `
     --specpath $build (Join-Path $root "run.py")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }

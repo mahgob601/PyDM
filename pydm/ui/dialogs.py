@@ -7,7 +7,7 @@ import threading
 
 from PySide6.QtCore import QObject, Qt, QTime, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QCheckBox, QMessageBox, QDoubleSpinBox, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QPushButton, QScrollArea, QSpinBox,
                                QStackedWidget, QTimeEdit, QVBoxLayout, QWidget)
@@ -253,7 +253,23 @@ class _Probe(QObject):
     done = Signal(int, object)
 
 
-class NewDownloadDialog(Dialog):
+class _TorrentHop:
+    def _maybe_torrent(self, text):
+        from ..core import torrent
+        t = text.strip()
+        if torrent.is_magnet(t) or (is_http_url(t) and torrent.looks_like_torrent_url(t)):
+            self._to_torrent(t)
+
+    def _to_torrent(self, src):
+        win = self.parent()
+        if not hasattr(win, "open_torrent"):
+            return
+        self.reject()
+        QTimer.singleShot(0, lambda: win.open_torrent(src, self.referrer, self.cookies,
+                                                      self.source))
+
+
+class NewDownloadDialog(_TorrentHop, Dialog):
     def __init__(self, parent, manager, url="", referrer=None, cookies=None, filename=None,
                  source="manual", origin=None):
         sub = "Paste a link — PyDM checks it before downloading."
@@ -279,6 +295,10 @@ class NewDownloadDialog(Dialog):
         paste = button("Paste", None, "copy")
         paste.clicked.connect(lambda: self.url.setText(QApplication.clipboard().text().strip()))
         row.addWidget(paste)
+        tor = button("Torrent file…", None, "magnet")
+        tor.setToolTip("Open a .torrent file (Ctrl+O). Magnet links can be pasted above.")
+        tor.clicked.connect(lambda: self._to_torrent(""))
+        row.addWidget(tor)
         self.root.addLayout(row)
 
         card = QFrame()
@@ -409,6 +429,7 @@ class NewDownloadDialog(Dialog):
         self.timer = QTimer(self, singleShot=True, interval=500)
         self.timer.timeout.connect(self._start_probe)
         self.url.textChanged.connect(lambda: self.timer.start())
+        self.url.textChanged.connect(self._maybe_torrent)
         self.name.textChanged.connect(self._refresh_warnings)
         self._refresh_tile("Other")
         if url:
@@ -640,7 +661,8 @@ class BatchDialog(Dialog):
 class SettingsDialog(QDialog):
     PAGES = [("General", "grid"), ("Speed", "zap"), ("Bandwidth", "gauge"),
              ("Network", "globe"), ("Automation", "refresh"), ("Security", "shield"),
-             ("Video", "film"), ("Scheduler", "calendar"), ("Browser", "link"),
+             ("Video", "film"), ("Torrents", "magnet"), ("Scheduler", "calendar"),
+             ("Browser", "link"),
              ("Remote & phone", "activity"), ("Updates", "download")]
 
     def __init__(self, parent, manager, bridge=None, bridge_error=None):
@@ -887,6 +909,51 @@ class SettingsDialog(QDialog):
         lay.addLayout(row)
         lay.addWidget(hint("DRM-protected streams (Netflix, Disney+, etc.) are never "
                            "downloaded."))
+        lay.addStretch()
+
+        # Torrents
+        p, lay = self._page("Torrents", "Magnet links and .torrent files.")
+        from ..core import assoc, torrent
+        if not torrent.available():
+            lay.addWidget(Banner("caution", "The torrent engine (libtorrent) isn't installed in "
+                                            "this copy of PyDM."))
+        self.t_vpn = self._toggle(lay, "Only through my VPN — pause torrents whenever it's off",
+                                  s["torrent_vpn_only"])
+        self.t_vpn_state = QLabel("")
+        self.t_vpn_state.setWordWrap(True)
+        lay.addWidget(self.t_vpn_state)
+        lay.addWidget(hint("Everyone sharing a torrent can see your IP address. With this on, "
+                           "torrents are tied to your VPN connection, so they can't fall back to "
+                           "your normal internet if the VPN drops."))
+        self.t_vpn.toggled.connect(self._torrent_vpn_status)
+        QTimer.singleShot(60, self._torrent_vpn_status)
+        lay.addWidget(field_label("SHARING (SEEDING) — STOP AT WHICHEVER COMES FIRST"))
+        row = QHBoxLayout()
+        self.t_ratio = QDoubleSpinBox()
+        self.t_ratio.setRange(0, 100)
+        self.t_ratio.setSingleStep(0.5)
+        self.t_ratio.setDecimals(1)
+        self.t_ratio.setValue(float(s["torrent_seed_ratio"]))
+        self.t_ratio.setSuffix("  × the size")
+        self.t_mins = self._spin(0, 100_000, s["torrent_seed_minutes"], 15)
+        self.t_mins.setSuffix("  minutes")
+        row.addWidget(QLabel("Upload"))
+        row.addWidget(self.t_ratio)
+        row.addWidget(QLabel("or"))
+        row.addWidget(self.t_mins)
+        row.addStretch()
+        lay.addLayout(row)
+        lay.addWidget(hint("Set both to 0 to stop sharing as soon as a torrent finishes."))
+        lay.addWidget(field_label("UPLOAD SPEED LIMIT (KB/s, 0 = unlimited)"))
+        self.t_up = self._spin(0, 10_000_000, s["torrent_upload_kbps"], 64)
+        lay.addWidget(self.t_up)
+        self.t_upnp = self._toggle(lay, "Open a port on my router automatically (UPnP) — "
+                                        "faster, but less private", s["torrent_upnp"])
+        self.t_assoc = None
+        if assoc.supported():
+            self.t_assoc = self._toggle(lay, "Open magnet links and .torrent files with PyDM",
+                                        assoc.is_registered())
+            lay.addWidget(hint("Turning this off gives them back to the app you used before."))
         lay.addStretch()
 
         # Scheduler
@@ -1255,6 +1322,19 @@ class SettingsDialog(QDialog):
         except Exception as e:  # noqa: BLE001
             self.upd_state.setText(f"Couldn't check: {describe_error(e)}")
 
+    def _torrent_vpn_status(self, *_):
+        from ..core import netlines
+        if not self.t_vpn.isChecked():
+            self.t_vpn_state.setText("")
+            return
+        _, vpn = netlines.detect(max_age=5)
+        if vpn:
+            self.t_vpn_state.setText(f"✓ VPN connected ({vpn}) — torrents will run through it.")
+            self.t_vpn_state.setStyleSheet(f"color: {C['success']};")
+        else:
+            self.t_vpn_state.setText("No VPN connected right now — torrents will wait for it.")
+            self.t_vpn_state.setStyleSheet(f"color: {C['warn']};")
+
     def _lines_status(self, *_):
         from ..core import netlines
         if not self.multi.isChecked():
@@ -1345,6 +1425,11 @@ class SettingsDialog(QDialog):
             "prevent_sleep": self.nosleep.isChecked(),
             "scheduler_wake": self.wake.isChecked(),
             "multi_line": self.multi.isChecked(),
+            "torrent_vpn_only": self.t_vpn.isChecked(),
+            "torrent_seed_ratio": round(self.t_ratio.value(), 1),
+            "torrent_seed_minutes": self.t_mins.value(),
+            "torrent_upload_kbps": self.t_up.value(),
+            "torrent_upnp": self.t_upnp.isChecked(),
             "scheduler_sleep_after": self.sleep_after.isChecked(),
             "extract_archives": self.extract_def.isChecked(),
             "delete_archive_after_extract": self.del_archive.isChecked(),
@@ -1383,4 +1468,15 @@ class SettingsDialog(QDialog):
         if self.bridge and removed:
             with self.bridge._lock:
                 self.bridge._denied.update(removed)
+        if self.t_assoc is not None:
+            from ..core import assoc
+            try:
+                if self.t_assoc.isChecked() and not assoc.is_registered():
+                    assoc.register()
+                elif not self.t_assoc.isChecked() and assoc.is_registered():
+                    assoc.unregister()
+            except OSError as e:
+                QMessageBox.warning(self, "Settings", f"Couldn't change the link handler: {e}")
+        if self.m._torrents:
+            self.m._torrents.apply_settings(self.m._torrents._bound_to)
         self.accept()

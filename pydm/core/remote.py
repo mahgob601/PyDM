@@ -311,8 +311,16 @@ class RemoteServer:
                 path = self.path.split("?")[0]
                 if path == "/api/add":
                     url = str(data.get("url", "")).strip()[:8192]
+                    from . import torrent
+                    if torrent.is_magnet(url):
+                        try:
+                            d = srv.m.find_torrent(torrent.magnet_hash(url)) or \
+                                srv.m.add_torrent(url, source_tag="remote")
+                        except torrent.TorrentError as e:
+                            return self._send(400, {"error": str(e)})
+                        return self._send(200, {"ok": True, "id": d.id})
                     if not (is_http_url(url) or url.startswith(("ftp://", "ftps://"))):
-                        return self._send(400, {"error": "Enter an http(s) or ftp link"})
+                        return self._send(400, {"error": "Enter an http(s), ftp or magnet link"})
                     d = srv.m.add(url, source="remote")
                     return self._send(200, {"ok": True, "id": d.id})
                 if path == "/api/action":

@@ -187,6 +187,16 @@ await pop.screenshot({ path: path.join(SHOTS, "ext_popup.png") });
 await page.setViewport({ width: 900, height: 560 }); await page.bringToFront(); await page.hover("#v"); await sleep(500);
 await page.screenshot({ path: path.join(SHOTS, "ext_button.png") });
 
+// 9b) torrents: a magnet link click and a .torrent download both go to PyDM
+await page.bringToFront();
+await page.click("#mag");
+const mag = await waitInbox((x) => x.type === "add" && (x.url || "").startsWith("magnet:?xt=urn:btih:abab"));
+check("magnet link click opens in PyDM", mag && page.url().startsWith("http"), mag && mag.url);
+for (const f of fs.readdirSync(DL)) fs.rmSync(`${DL}/${f}`);
+await page.click("#tor"); await sleep(2500);
+const tor = await waitInbox((x) => x.type === "add" && (x.url || "").endsWith("/test.torrent"));
+check(".torrent download goes to PyDM (even though it's tiny)", tor && !fs.readdirSync(DL).some((f) => f.endsWith(".torrent")), fs.readdirSync(DL).join(","));
+
 // 10) PyDM not running -> browser downloads normally
 pydm.kill();
 await sleep(500);

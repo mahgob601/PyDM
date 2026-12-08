@@ -201,6 +201,44 @@ def s8():
     QTimer.singleShot(800, done)
 
 
+def s9():
+    try:
+        import libtorrent as lt
+    except ImportError:
+        return
+    from pydm.ui.torrents import TorrentDialog
+    root = os.path.join(home, "tor")
+    files = {"Season 1/Episode 01 - Pilot.mkv": 7340032, "Season 1/Episode 02.mkv": 6291456,
+             "Season 1/Subtitles/Episode 01.en.srt": 42000, "Extras/Behind the scenes.mp4": 3145728,
+             "README.txt": 1200}
+    fs = lt.file_storage()
+    for rel, size in files.items():
+        fs.add_file("Nature Documentary/" + rel, size)
+    ct = lt.create_torrent(fs, 1 << 20)
+    for i in range(ct.num_pieces()):
+        ct.set_hash(i, b"\x11" * 20)
+    path = os.path.join(home, "Nature Documentary.torrent")
+    with open(path, "wb") as f:
+        f.write(lt.bencode(ct.generate()))
+    dlg = TorrentDialog(w, w.m, path)
+    dlg.show()
+
+    def done():
+        sub = dlg.tree.topLevelItem(0)
+        if sub:
+            sub.setExpanded(True)
+        extras = [it for it in dlg._leaves() if "Behind" in it.text(0)]
+        if extras:
+            extras[0].setCheckState(0, Qt.Unchecked)
+        app.processEvents()
+        checks["torrent window lists files and folders"] = [
+            len(dlg._leaves()) == 5 and dlg.ok.isEnabled() and len(dlg.selected()) == 4,
+            dlg.count.text()]
+        shot(dlg, "torrent")
+        dlg.reject()
+    QTimer.singleShot(1200, done)
+
+
 def finish():
     m.shutdown()
     print(json.dumps({"shots": shots[0], "checks": checks}))
@@ -209,6 +247,6 @@ def finish():
 
 
 for ms, fn in [(6000, s1), (7000, s2), (7500, s3), (14500, s4), (19500, s5), (23000, s6),
-               (26000, s7), (28000, s8), (31000, finish)]:
+               (26000, s7), (28000, s8), (30000, s9), (33500, finish)]:
     QTimer.singleShot(ms, fn)
 app.exec()

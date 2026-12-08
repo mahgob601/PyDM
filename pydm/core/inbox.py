@@ -28,9 +28,12 @@ def new_topic():
     return "pydm-in-" + notify.new_topic().split("-", 1)[1] + notify.new_topic()[-6:]
 
 
+MAGNET_RE = re.compile(r"magnet:\?[^\s<>\"'`]+", re.I)
+
+
 def extract_urls(text):
     out = []
-    for u in URL_RE.findall(text or ""):
+    for u in MAGNET_RE.findall(text or "") + URL_RE.findall(MAGNET_RE.sub(" ", text or "")):
         u = u.rstrip(").,;!?]}'\"")
         if u not in out:
             out.append(u)
@@ -122,6 +125,24 @@ class Inbox:
                 self._ack("PyDM: too many links", "Wait a few minutes and share again.")
                 break
             self.recent.append(now)
+            if u.lower().startswith("magnet:"):
+                from . import torrent
+                try:
+                    if not torrent.is_magnet(u):
+                        raise torrent.TorrentError("That magnet link isn't valid")
+                    old = self.m.find_torrent(torrent.magnet_hash(u))
+                    # anyone who knows the inbox topic could send one, and a torrent shows
+                    # your IP to strangers: it waits, paused, until you start it on the PC
+                    d = old or self.m.add_torrent(u, source_tag="phone", start=False)
+                except Exception as e:  # noqa: BLE001
+                    self._ack("PyDM couldn't add that link", str(e)[:200])
+                    continue
+                self._ack("Already in PyDM" if old else "Torrent waiting on your PC",
+                          (d.filename or "torrent") + ("" if old else
+                                                       " — press Resume on the PC to start it"))
+                if self.on_added and not old:
+                    self.on_added(d)
+                continue
             from .util import is_private_host
             try:
                 local = is_private_host(urllib.parse.urlsplit(u).hostname or "")

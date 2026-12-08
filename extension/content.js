@@ -80,6 +80,24 @@
       if (!v.isConnected) { b.remove(); buttons.delete(v); } else place(v, b);
     }
   }
+  // magnet links open in PyDM (only on a real click; if PyDM isn't running, the browser
+  // handles the link as usual)
+  let magnets = false;
+  try { B.runtime.sendMessage({ type: "settings" }, (r) => { magnets = !!(r && r.torrents); }); } catch { /* */ }
+  addEventListener("click", (e) => {
+    if (!magnets || !e.isTrusted || e.button !== 0 || e.defaultPrevented) return;
+    const a = e.target.closest?.("a[href]");
+    if (!a || !/^magnet:\?/i.test(a.getAttribute("href") || "")) return;
+    const url = a.href;
+    e.preventDefault(); e.stopPropagation();
+    try {
+      if (!B.runtime?.id) throw new Error("extension reloaded");
+      B.runtime.sendMessage({ type: "magnet", url }, (r) => {
+        if (B.runtime.lastError || !r || !r.ok) location.href = url;     // let the browser have it
+      });
+    } catch { location.href = url; }
+  }, true);
+
   let pending = false;
   const later = () => { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; scan(); }); } };
   new MutationObserver(later).observe(document.documentElement, { childList: true, subtree: true });

@@ -12,6 +12,9 @@ ap.add_argument("--max-conns", type=int, default=0, help="concurrent transfers, 
 ap.add_argument("--slow", type=float, default=0, help="fraction of slow connections")
 ap.add_argument("--latency", type=float, default=0, help="ms before each response")
 ap.add_argument("--norange", action="store_true")
+ap.add_argument("--corrupt", default="",
+                help="byte offsets (comma list) to flip, like a bad proxy / flaky mirror")
+ap.add_argument("--corrupt-times", type=int, default=1, help="…for the first N transfers")
 ap.add_argument("--solo", action="store_true",
                 help="punish parallel downloads: with another range transfer running, "
                      "send 256 KB and go silent")
@@ -26,6 +29,28 @@ g_tokens, g_last = 0.0, time.monotonic()
 
 
 ip_buckets = {}
+
+
+CORRUPT = {int(x): None for x in A.corrupt.split(",") if x.strip()}
+corrupt_left = {}
+
+
+def corrupt(path, pos, b):
+    """Flip bytes at the chosen offsets for the first N transfers that carry them."""
+    if not CORRUPT:
+        return b
+    out = None
+    for c in CORRUPT:
+        if pos <= c < pos + len(b):
+            key = (path, c)
+            with lock:
+                left = corrupt_left.setdefault(key, A.corrupt_times)
+                if left <= 0:
+                    continue
+                corrupt_left[key] = left - 1
+            out = bytearray(out or b)
+            out[c - pos] ^= 0xFF
+    return bytes(out) if out is not None else b
 
 
 def ip_take(ip, n):
@@ -130,13 +155,13 @@ class H(http.server.BaseHTTPRequestHandler):
                         except OSError:
                             break
                     return
-                if rate <= 0 and A.global_rate <= 0 and A.per_ip <= 0:
+                if rate <= 0 and A.global_rate <= 0 and A.per_ip <= 0 and not CORRUPT:
                     self.wfile.flush()
                     self.connection.sendfile(f, s, e - s + 1)
                     return
                 f.seek(s); left = e - s + 1; t0 = time.monotonic(); sent = 0
                 while left > 0:
-                    b = f.read(min(16384, left))
+                    b = corrupt(p, f.tell(), f.read(min(16384, left)))
                     global_take(len(b))
                     ip_take(self.client_address[0], len(b))
                     self.wfile.write(b); left -= len(b); sent += len(b)

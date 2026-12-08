@@ -147,11 +147,16 @@ def build(W, ff, log=print):
     shutil.copy(m720, f"{site}/movie720.mp4")
     shutil.copytree(f"{vid}/hls_plain", f"{site}/hls_plain", dirs_exist_ok=True)
     _rand(f"{site}/small.zip", 10_000)
+    open(f"{site}/test.torrent", "wb").write(
+        b"d4:infod6:lengthi10e4:name8:test.bin12:piece lengthi16384e6:pieces20:"
+        + b"\0" * 20 + b"ee")
     open(f"{site}/page.html", "w").write(
         '<!doctype html><html><head><title>E2E Test Page</title></head><body><h1>Downloads</h1>'
         '<a id="dyn" href="/download?id=1">Get the report</a> <a id="small" href="/small.zip">'
         'tiny</a> <a id="iso" href="/files/ubuntu.iso">iso</a> <a href="/files/part1.rar">p1</a>'
         ' <a href="/files/part2.rar">p2</a> <a href="/docs/guide.pdf">guide</a> '
+        f' <a id="mag" href="magnet:?xt=urn:btih:{"ab" * 20}&amp;dn=Test+Torrent">magnet</a>'
+        ' <a id="tor" href="/test.torrent">torrent file</a> '
         '<img src="/img/a.png" alt="pic"> <video id="v" width="640" height="360" autoplay muted '
         'playsinline src="/movie720.mp4"></video><script>fetch("/hls_plain/index.m3u8")</script>'
         '</body></html>')

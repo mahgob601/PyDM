@@ -36,6 +36,10 @@ Check "bundled Deno (YouTube) installed" (Test-Path (Join-Path $dir "deno\deno.e
 Check "bundled speech engine (search inside videos) installed" (Test-Path (Join-Path $dir "whisper\whisper-cli.exe"))
 Check "speech engine license shipped" (Test-Path (Join-Path $dir "whisper\LICENSE.txt"))
 Check "uninstaller present" (Test-Path (Join-Path $dir "unins000.exe"))
+$st = Join-Path $tmp "pydm-selftest.json"
+$p = Start-Process $exe -ArgumentList @("--selftest", "`"$st`"") -PassThru -Wait
+$stj = if (Test-Path $st) { Get-Content $st -Raw | ConvertFrom-Json } else { $null }
+Check "installed app loads the torrent engine" ($stj -and $stj.torrent_session) "$($stj | ConvertTo-Json -Compress)"
 $chrome = Get-Content (Join-Path $dir "browser-extension\manifest.json") -Raw | ConvertFrom-Json
 Check "Chrome extension folder (MV3)" ($chrome.manifest_version -eq 3)
 $fx = Get-Content (Join-Path $dir "browser-extension-firefox\manifest.json") -Raw
@@ -128,6 +132,27 @@ print('HITS', len(hits), hits[0][2] if hits else -1, lang, round(time.time() - t
 "@ 2>&1 | Out-String
 Write-Host $sr.Trim()
 Check "search inside videos: real speech transcribed by the bundled engine and found" ($sr -match "HITS [1-9]\d* (\d+) ") $(if ($Matches) { "at $([int]$Matches[1] / 1000)s" })
+
+# --- torrents: a real public torrent (Debian's installer) from real people, then removed
+$tr = & $Python -c @"
+import sys, os, re, time, urllib.request
+sys.path.insert(0, r'$root')
+from pydm.core import engine, torrent
+base = 'https://cdimage.debian.org/debian-cd/current/amd64/bt-cd/'
+page = urllib.request.urlopen(base, timeout=30).read().decode()
+name = re.findall(r'href="(debian-[\d.]+-amd64-netinst\.iso\.torrent)"', page)[0]
+data = urllib.request.urlopen(base + name, timeout=30).read()
+m = engine.Manager(persist=False)
+m.update_settings({'download_dir': r'$tmp\pydm-torrent', 'use_categories': False, 'torrent_seed_ratio': 0, 'torrent_seed_minutes': 0})
+d = m.add_torrent(data, source_url=base + name)
+t0 = time.time()
+while time.time() - t0 < 240 and d.bytes_done < 8 * 2**20 and d.status != 'Error':
+    m.schedule(); time.sleep(0.5)
+print('TORRENT', name, d.status, d.error, d.bytes_done >> 20, 'MB', (d.torrent or {}).get('peers'), 'peers', round(time.time() - t0))
+m.remove(d, delete_files=True); time.sleep(2); m.shutdown()
+"@ 2>&1 | Out-String
+Write-Host $tr.Trim()
+Check "torrents: real Debian torrent downloads from real peers" ($tr -match "TORRENT \S+ \w+ +(\d+) MB" -and [int]$Matches[1] -ge 8)
 
 # --- phone remote: firewall rule for the local network (CI runs elevated, so no UAC prompt)
 & $Python -c "import sys, time; sys.path.insert(0, r'$root'); from pydm.core import remote as r; r.request_firewall_rule(9615); time.sleep(5); sys.exit(0 if r.firewall_rule_ok(9615) else 1)"

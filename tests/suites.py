@@ -254,6 +254,17 @@ def suite_phone(t):
     inbox.ALLOW_PRIVATE = True
     t.check("security: links into the home network are refused from outside",
             len(m.downloads) == n_before and any("refused" in e["title"] for e in published))
+    from pydm.core import torrent as _tor
+    if _tor.available():
+        share(f"check this magnet:?xt=urn:btih:{'cd' * 20}&dn=Shared+From+Phone")
+        time.sleep(1.5)
+        dt = m.find_torrent("cd" * 20)
+        t.check("security: a magnet from the phone waits, paused, until you start it on the PC",
+                dt is not None and dt.status == "Paused" and
+                any("waiting" in e["title"].lower() for e in published),
+                dt and dt.status)
+        if dt:
+            m.remove(dt)
     t.check("inbox remembers where it was (no repeats after restart)",
             m.settings.get("share_since") == ib.since and ib.since)
     try:
@@ -624,6 +635,418 @@ def suite_search(t):
         idx.close()
     finally:
         tr.MODELS, tr.MODEL_DIR, tr.MODEL_BASE, tr.REQUIRE_HTTPS = real
+
+
+def suite_torrents(t):
+    """Torrents: real local swarms (a seeder session + PyDM), privacy and safety rules."""
+    from pydm.core import torrent
+    if not torrent.available():
+        t.skip("torrents", "libtorrent not installed")
+        return
+    import hashlib as _hl
+    import socket as _so
+    import types as _ty
+    import urllib.request as _ur
+    import libtorrent as lt
+    from pydm.core import netlines, preview
+    torrent.TEST_LOCAL = True
+    torrent.TORRENT_DIR = t.dir("torrent-state")
+    base = t.dir("swarm")
+
+    def make(name, files, piece=256 * 1024):
+        root = os.path.join(base, "seed-" + name)
+        for rel, data in files.items():
+            p = os.path.join(root, name, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as fh:
+                fh.write(data)
+        fs = lt.file_storage()
+        for rel in sorted(files):
+            fs.add_file(os.path.join(name, rel), len(files[rel]))
+        ct = lt.create_torrent(fs, piece)
+        lt.set_piece_hashes(ct, root)
+        data = lt.bencode(ct.generate())
+        return root, data, lt.torrent_info(lt.bdecode(data))
+
+    def session(rate=0):
+        s_ = lt.session({"listen_interfaces": "127.0.0.1:0", "enable_dht": False,
+                         "enable_lsd": False, "enable_upnp": False, "enable_natpmp": False,
+                         "allow_multiple_connections_per_ip": True, "upload_rate_limit": rate,
+                         "enable_incoming_utp": False, "enable_outgoing_utp": False,
+                         "alert_mask": 0})
+        if rate:      # libtorrent doesn't limit "local" peers by default; these must obey it
+            f = lt.ip_filter()
+            f.add_rule("0.0.0.0", "255.255.255.255", 1 << lt.session.global_peer_class_id)
+            s_.set_peer_class_filter(f)
+        return s_
+
+    def seed(root, ti, rate=0):
+        s = session(rate)
+        p = lt.add_torrent_params()
+        p.ti, p.save_path = ti, root
+        h = s.add_torrent(p)
+        t0 = time.time()
+        while not h.status().is_seeding and time.time() - t0 < 20:
+            time.sleep(0.05)
+        return s, h
+
+    def run(m, d, limit=90, until=None):
+        t0 = time.time()
+        while time.time() - t0 < limit:
+            m.schedule()
+            if until and until():
+                break
+            if not until and d.status in ("Completed", "Error"):
+                break
+            time.sleep(0.1)
+        return time.time() - t0
+
+    def sha(p):
+        with open(p, "rb") as fh:
+            return _hl.sha256(fh.read()).hexdigest()
+
+    lecture = os.urandom(12 * 2**20)
+    root, data, ti = make("Course", {"lecture.mp4": lecture, "notes.txt": b"notes " * 3000,
+                                     "extra/slides.pdf": os.urandom(3 * 2**20)})
+    ses1, _ = seed(root, ti)
+    port = ses1.listen_port()
+    ih = torrent._hash_of(ti)
+    magnet = f"magnet:?xt=urn:btih:{ih}&dn=Course&x.pe=127.0.0.1:{port}"
+
+    # 1. a magnet link: the file list comes from the other peer, then everything downloads
+    m = t.manager("tor1", torrent_seed_ratio=0, torrent_seed_minutes=0)
+    d = m.add_torrent(magnet)
+    took = run(m, d)
+    got = os.path.join(m.settings["download_dir"], "Course", "lecture.mp4")
+    t.check("magnet link: file list from the swarm, every file downloaded and intact",
+            d.status == "Completed" and os.path.isfile(got) and sha(got) ==
+            _hl.sha256(lecture).hexdigest() and d.torrent.get("count") == 3,
+            f"{d.status} {d.error} in {took:.1f}s")
+    t.check("torrent report: pieces verified, nothing alarming",
+            d.security and d.security["level"] in ("safe", "info") and
+            "fingerprints" in d.security["findings"][0]["text"], d.security)
+    t.check("the same magnet again isn't added twice", m.add_torrent(magnet) is d)
+    t.check("not shared afterwards when sharing is set to 0", not d.torrent.get("seeding"))
+
+    # 2. a .torrent file, only some files picked
+    m2 = t.manager("tor2", torrent_seed_ratio=0, torrent_seed_minutes=0)
+    idx = {p: i for i, p, _ in torrent.file_list(ti)}
+    want = idx[os.path.join("Course", "notes.txt")]
+    d2 = m2.add_torrent(data, files=[want], peers=None)
+    d2.torrent["peer_hints"] = [f"127.0.0.1:{port}"]
+    run(m2, d2)
+    folder = os.path.join(m2.settings["download_dir"], "Course")
+    lec2 = os.path.join(folder, "lecture.mp4")
+    t.check(".torrent file: only the files you picked are downloaded",
+            d2.status == "Completed" and os.path.isfile(os.path.join(folder, "notes.txt")) and
+            (not os.path.exists(lec2) or os.path.getsize(lec2) < len(lecture) // 2) and
+            d2.total == 3000 * 6, f"{d2.status} {d2.error} total={d2.total}")
+
+    # 3. pause, quit, start again: carries on from where it was (resume data, no re-download)
+    big = os.urandom(24 * 2**20)
+    rootb, datab, tib = make("Big", {"big.bin": big})
+    ses2, _ = seed(rootb, tib, rate=3 * 2**20)
+    portb = ses2.listen_port()
+    m3 = t.manager("tor3", torrent_seed_ratio=0, torrent_seed_minutes=0)
+    d3 = m3.add_torrent(datab)
+    d3.torrent["peer_hints"] = [f"127.0.0.1:{portb}"]
+    run(m3, d3, 30, until=lambda: d3.bytes_done > 6 * 2**20)
+    m3.pause(d3)
+    t.wait(m3, d3, 15)
+    had = d3.bytes_done
+    state = d3.to_dict()
+    m3.shutdown()
+    resumed = os.path.isfile(os.path.join(torrent.TORRENT_DIR, d3.torrent["ih"] + ".fastresume"))
+    from pydm.core.engine import Download
+    m3b = t.manager("tor3", torrent_seed_ratio=0, torrent_seed_minutes=0)
+    d3b = Download.from_dict(state, m3b)
+    m3b.downloads.append(d3b)
+    m3b.resume(d3b)
+    run(m3b, d3b, 20, until=lambda: d3b.status == "Downloading" and d3b.bytes_done > 0)
+    start_at = d3b.bytes_done
+    run(m3b, d3b, 60)
+    t.check("pause, restart PyDM, resume: carries on where it stopped",
+            resumed and 6 * 2**20 < had < 20 * 2**20 and start_at >= had * 0.9 and
+            d3b.status == "Completed"
+            and sha(torrent.main_file_path(d3b)) == _hl.sha256(big).hexdigest(),
+            f"paused at {had >> 20} MB, resumed at {start_at >> 20} MB, {d3b.status} {d3b.error}")
+    m3b.shutdown()
+
+    # 4. VPN only: waits without a VPN, runs bound to it, pauses when it drops
+    real = (netlines.detect, torrent.TorrentSession._vpn_ip)
+    vpn = {"on": False}
+    netlines.detect = lambda check=True, max_age=60: ([], "WireGuard Tunnel" if vpn["on"]
+                                                       else None)
+    torrent.TorrentSession._vpn_ip = staticmethod(lambda name: "127.0.0.1" if name else None)
+    try:
+        m4 = t.manager("tor4", torrent_vpn_only=True, torrent_seed_ratio=0,
+                       torrent_seed_minutes=0)
+        d4 = m4.add_torrent(datab)
+        d4.torrent["peer_hints"] = [f"127.0.0.1:{portb}"]
+        run(m4, d4, 4, until=lambda: False)
+        waited = d4.status == "Waiting for VPN" and d4.bytes_done == 0
+        vpn["on"] = True
+        run(m4, d4, 20, until=lambda: d4.bytes_done > 3 * 2**20)
+        bound = m4._torrents._bound_to
+        got_some = d4.bytes_done
+        vpn["on"] = False
+        run(m4, d4, 3, until=lambda: False)
+        a = d4.bytes_done
+        run(m4, d4, 3, until=lambda: False)
+        stalled = d4.bytes_done - a < 256 * 1024 and d4.status == "Waiting for VPN"
+        t.check("security: VPN only — waits with no VPN, runs bound to the VPN, stops when "
+                "it drops", waited and got_some > 3 * 2**20 and bound == "127.0.0.1" and stalled,
+                f"waited={waited} got={got_some >> 20}MB bound={bound} stalled={stalled}")
+        m4.shutdown()
+    finally:
+        netlines.detect, torrent.TorrentSession._vpn_ip = real[0], staticmethod(real[1])
+
+    # 5. sharing: another downloader gets it from PyDM, and sharing stops at the ratio
+    m5 = t.manager("tor5", torrent_seed_ratio=1.0, torrent_seed_minutes=0)
+    rootc, datac, tic = make("Share", {"share.bin": os.urandom(4 * 2**20)})
+    ses3, _ = seed(rootc, tic)
+    d5 = m5.add_torrent(datac)
+    d5.torrent["peer_hints"] = [f"127.0.0.1:{ses3.listen_port()}"]
+    run(m5, d5)
+    del ses3                                  # only PyDM has it now
+    sharing = d5.torrent.get("seeding")
+    leech = session()
+    p = lt.add_torrent_params()
+    p.ti, p.save_path = tic, t.dir("leech")
+    lh = leech.add_torrent(p)
+    lh.connect_peer(("127.0.0.1", m5._torrents.port))
+    t0 = time.time()
+    while time.time() - t0 < 40 and not lh.status().is_seeding:
+        time.sleep(0.2)
+    t0 = time.time()
+    while time.time() - t0 < 10 and d5.torrent.get("seeding"):
+        time.sleep(0.2)
+    t.check("sharing: another person downloads it from PyDM, then sharing stops at ratio 1",
+            sharing and lh.status().is_seeding and not d5.torrent.get("seeding") and
+            (d5.torrent.get("uploaded") or 0) >= d5.total, f"uploaded "
+            f"{(d5.torrent.get('uploaded') or 0) >> 20} MB, seeding={d5.torrent.get('seeding')}")
+    m5.shutdown()
+
+    # 6. watch while it downloads: the player's spot is fetched first
+    vid = os.urandom(16 * 2**20)
+    rootv, datav, tiv = make("Film", {"film.mp4": vid})
+    ses4, _ = seed(rootv, tiv, rate=2 * 2**20)
+    m6 = t.manager("tor6", torrent_seed_ratio=0, torrent_seed_minutes=0)
+    d6 = m6.add_torrent(datav, sequential=True)
+    d6.torrent["peer_hints"] = [f"127.0.0.1:{ses4.listen_port()}"]
+    run(m6, d6, 20, until=lambda: d6.bytes_done > 2**20)
+
+    class M:
+        def get(self, i):
+            return m6.get(i)
+
+        def resume(self, _):
+            pass
+    srv = preview.PreviewServer(M())
+    try:
+        url = srv.stream_url(d6)
+        off = 12 * 2**20
+        t0 = time.time()
+        body = _ur.urlopen(_ur.Request(url, headers={"Range": f"bytes={off}-{off + 99999}"}),
+                           timeout=40).read()
+        took6 = time.time() - t0
+        t.check("watch while downloading: jumping ahead fetches that part first",
+                body == vid[off:off + 100000] and d6.status != "Completed" and
+                d6.bytes_done < 10 * 2**20,
+                f"{took6:.1f}s, still {d6.status} at {d6.bytes_done >> 20} MB")
+    finally:
+        srv.stop()
+        m6.shutdown()
+
+    # 7. safety: hidden programs, paths, local-network hints
+    rootm, datam, tim = make("Holiday Movie", {"Holiday.Movie.2026.mkv": os.urandom(300_000),
+                                               "codec.exe": b"MZ" + os.urandom(5000)})
+    ses5, _ = seed(rootm, tim)
+    m7 = t.manager("tor7", torrent_seed_ratio=1, torrent_seed_minutes=10)
+    d7 = m7.add_torrent(datam)
+    d7.torrent["peer_hints"] = [f"127.0.0.1:{ses5.listen_port()}"]
+    run(m7, d7)
+    t.check("security: a program hidden among videos is flagged as a threat, and not shared",
+            d7.security and d7.security["level"] == "danger" and
+            not d7.torrent.get("seeding"), (d7.security or {}).get("findings"))
+    m7.shutdown()
+    evil = lt.bencode({"info": {"name": "pack", "piece length": 16384,
+                                "pieces": b"\0" * 20, "files": [
+                                    {"length": 10, "path": ["..", "..", "evil.bat"]},
+                                    {"length": 10, "path": ["C:", "Windows", "x.dll"]}]}})
+    try:
+        eti = torrent.parse_torrent(evil)
+        torrent.check_paths(t.dir("evilsave"), eti)
+        inside = all(".." not in p.split(os.sep) and not os.path.isabs(p)
+                     for _, p, _ in torrent.file_list(eti))
+    except torrent.TorrentError:
+        inside = True
+    t.check("security: a torrent can't put files outside the download folder", inside)
+    torrent.TEST_LOCAL = False
+    try:
+        m8 = t.manager("tor8")
+        dm = m8.add_torrent(f"magnet:?xt=urn:btih:{'ab' * 20}&dn=x&x.pe=192.168.1.7:6881"
+                            "&x.pe=8.8.8.8:6881&tr=http://192.168.1.1/announce"
+                            "&tr=https://tracker.example.org/announce", start=False)
+        atp = torrent.strip_local(lt.parse_magnet_uri(dm.torrent["magnet"]))
+        t.check("security: magnet hints into your home network are dropped",
+                dm.torrent["peer_hints"] == ["8.8.8.8:6881"] and
+                [str(p[0]) for p in atp.peers] == ["8.8.8.8"] and
+                atp.trackers == ["https://tracker.example.org/announce"],
+                (dm.torrent["peer_hints"], atp.peers, atp.trackers))
+    finally:
+        torrent.TEST_LOCAL = True
+    for bad in ("magnet:?dn=nohash", "magnet:?xt=urn:btih:zzzz", "http://x/y"):
+        try:
+            m8.add_torrent(bad)
+            ok = False
+        except torrent.TorrentError:
+            ok = True
+        if not ok:
+            break
+    t.check("bad magnet links are refused", ok)
+    rm = m.find_torrent(ih)
+    m.remove(rm, delete_files=True)
+    time.sleep(1.5)
+    t.check("remove + delete files deletes the torrent's files",
+            not os.path.exists(os.path.join(m.settings["download_dir"], "Course", "lecture.mp4")))
+    m.shutdown()
+    m2.shutdown()
+    m8.shutdown()
+    del ses1, ses2, ses4, ses5
+
+
+def suite_heal(t):
+    """Self-healing: damaged parts are found and only those are downloaded again."""
+    import base64 as _b64
+    import hashlib as _hl
+    import zipfile as _zf
+    from pydm.core import heal
+    src = t.p("srv/f100.bin")
+    with open(src, "rb") as fh:
+        blob = fh.read()
+    good = _hl.sha256(blob).hexdigest()
+
+    def sha(p):
+        with open(p, "rb") as fh:
+            return _hl.sha256(fh.read()).hexdigest()
+
+    # 1. piece fingerprints (metalink): a bad proxy flips two bytes; only those parts come again
+    name = "heal_pieces.bin"
+    with open(t.p("srv/" + name), "wb") as fh:
+        fh.write(blob)
+    plen = 4 << 20
+    hashes = "".join(f"<hash>{_hl.sha256(blob[i:i + plen]).hexdigest()}</hash>"
+                     for i in range(0, len(blob), plen))
+    with open(t.p("srv/" + name + ".meta4"), "w") as fh:
+        fh.write('<?xml version="1.0"?><metalink xmlns="urn:ietf:params:xml:ns:metalink">'
+                 f'<file name="{name}"><size>{len(blob)}</size><hash type="sha-256">{good}'
+                 f'</hash><pieces length="{plen}" type="sha-256">{hashes}</pieces></file>'
+                 '</metalink>')
+    m = t.manager("heal1")
+    d = m.add(t.url("bad") + name, connections=8, auto_tune=False)
+    t.wait(m, d, 180)
+    fixed = [h for h in d.healed if h["what"] == "pieces"]
+    t.check("self-healing: 2 damaged bytes found by piece fingerprints, only 8 MB fetched again",
+            d.status == "Completed" and sha(d.path) == good and fixed and
+            fixed[0]["bytes"] == 2 * plen and fixed[0]["parts"] == 2,
+            f"{d.status} {d.error} healed={d.healed}")
+    texts = " ".join(f["text"] for f in (d.security or {}).get("findings", []))
+    t.check("…and the report says so (and the file matches the website's fingerprint)",
+            "Self-healing: 2 damaged parts" in texts and "Checksum verified" in texts and
+            d.security["level"] != "danger", texts[:300])
+
+    # 2. no piece fingerprints, but a known checksum: downloaded again once, report says where
+    name = "heal_redo.bin"
+    with open(t.p("srv/" + name), "wb") as fh:
+        fh.write(blob)
+    m2 = t.manager("heal2")
+    d2 = m2.add(t.url("bad") + name, connections=8, auto_tune=False, checksum=("sha256", good))
+    t.wait(m2, d2, 240)
+    redo = [h for h in d2.healed if h["what"] == "redo"]
+    t.check("self-healing: checksum mismatch -> downloaded once more, bad spots reported",
+            d2.status == "Completed" and sha(d2.path) == good and redo and
+            redo[0]["differed"] == 2 and d2.security["level"] != "danger",
+            f"{d2.status} {d2.error} healed={d2.healed}")
+
+    # 3. a zip: a damaged member is found by its CRC and fetched on its own
+    zname = "heal.zip"
+    with _zf.ZipFile(t.p("srv/" + zname), "w", _zf.ZIP_STORED) as z:
+        for i in range(5):
+            z.writestr(f"part{i}.bin", blob[i * 16_000_000:(i + 1) * 16_000_000])
+    zgood = sha(t.p("srv/" + zname))
+    m3 = t.manager("heal3", extract_archives=False)
+    d3 = m3.add(t.url("bad") + zname, connections=8, auto_tune=False)
+    t.wait(m3, d3, 180)
+    zfix = [h for h in d3.healed if h["what"] == "zip"]
+    t.check("self-healing: a zip member that failed its CRC was fetched again on its own",
+            d3.status == "Completed" and sha(d3.path) == zgood and zfix and
+            zfix[0]["bytes"] < 40_000_000, f"{d3.status} {d3.error} healed={d3.healed}")
+
+    # 4. power cut: the end of what was written never reached the disk
+    name = "heal_resume.bin"
+    with open(t.p("srv/" + name), "wb") as fh:
+        fh.write(blob)
+    m4 = t.manager("heal4")
+    d4 = m4.add(t.url("core") + name, connections=4, auto_tune=False)
+    t.wait_running(m4, d4, 6)
+    m4.pause(d4)
+    t.wait(m4, d4, 20)
+    torn = 0
+    with open(d4.temp_path, "r+b") as fh:
+        for seg in d4.segments:
+            if seg.done > 400_000:
+                fh.seek(seg.pos - 300_000)
+                fh.write(b"\0" * 300_000)           # what a crash leaves behind
+                torn += 1
+    m4.resume(d4)
+    t.wait(m4, d4, 120)
+    rs = [h for h in d4.healed if h["what"] == "resume"]
+    t.check("self-healing: after a crash, the torn ends of each piece are fetched again",
+            torn >= 2 and d4.status == "Completed" and sha(d4.path) == good and rs and
+            rs[0]["bytes"] >= torn * 300_000, f"torn={torn} {d4.status} healed={d4.healed}")
+
+    # 5. a mirror that serves different data with the same size is not used
+    os.makedirs(t.p("srv2"), exist_ok=True)
+    other = bytearray(blob)
+    for off in range(0, len(other), 7_000_000):
+        other[off] ^= 0x55
+    with open(t.p("srv2/f100.bin"), "wb") as fh:
+        fh.write(other)
+    m5 = t.manager("heal5")
+    d5 = m5.add(t.url("core") + "f100.bin", mirrors=[t.url("other") + "f100.bin"],
+                connections=8, auto_tune=False)
+    t.wait(m5, d5, 180)
+    t.check("self-healing: a mirror serving different data is caught and skipped",
+            d5.status == "Completed" and sha(d5.path) == good and
+            d5.mirror_status.get(t.url("other") + "f100.bin") == "serves different data",
+            d5.mirror_status)
+
+    # 6. tamper alert: same link, same size, different contents than last time
+    from pydm.core.history import History
+    hist = History(os.path.join(t.dir("hist"), "h.db"))
+    m6 = t.manager("heal6")
+    m6.history = hist
+    name = "heal_tamper.bin"
+    with open(t.p("srv/" + name), "wb") as fh:
+        fh.write(blob[:5_000_000])
+    a = m6.add(t.url("raw") + name)
+    t.wait(m6, a, 60)
+    with open(t.p("srv/" + name), "wb") as fh:
+        fh.write(bytes(x ^ 1 for x in blob[:5_000_000]))
+    b = m6.add(t.url("raw") + name)
+    t.wait(m6, b, 60)
+    txt = " ".join(f["text"] for f in (b.security or {}).get("findings", []))
+    t.check("tamper alert: the same link gave a different file this time",
+            a.status == b.status == "Completed" and "different file on" in txt, txt[:200])
+
+    # 7. the parsers
+    with open(t.p("srv/heal_pieces.bin.meta4")) as fh:
+        meta = heal.parse_metalink(fh.read(), "heal_pieces.bin")
+    t.check("metalink parsing (pieces + whole-file hash)",
+            meta["length"] == plen and meta["file_hash"] == ("sha256", good))
+    t.check("RFC 3230 Digest header understood", heal.digest_header(
+        "SHA-256=" + _b64.b64encode(bytes.fromhex(good)).decode()) == ("sha256", good))
 
 
 def suite_hardening(t):
@@ -1451,7 +1874,8 @@ SUITES = [("core", suite_core), ("reliability", suite_reliability),
           ("preview", suite_preview), ("phone", suite_phone),
           ("xray", suite_xray), ("wake", suite_wake),
           ("slides", suite_slides), ("lines", suite_lines), ("search", suite_search),
-          ("hardening", suite_hardening),
+          ("hardening", suite_hardening), ("torrents", suite_torrents),
+          ("heal", suite_heal),
           ("features", suite_features), ("hls", suite_hls), ("media", suite_media),
           ("windows", suite_windows), ("extension", suite_extension), ("gui", suite_gui),
           ("speed", suite_speed), ("package", suite_package)]

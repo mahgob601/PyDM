@@ -11,6 +11,7 @@ const DEFAULTS = {
   alwaysSites: "",
   videoButton: true,
   xray: true,
+  torrents: true,                 // magnet links and .torrent files open in PyDM
   port: 9614,
   pausedUntil: 0,
 };
@@ -129,6 +130,9 @@ async function shouldCatch(item, s) {
   if (siteMatch(site, s.neverSites) || siteMatch(hostOf(url), s.neverSites)) return false;
   const always = siteMatch(site, s.alwaysSites) || siteMatch(hostOf(url), s.alwaysSites);
   const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
+  const fname = (item.filename || "").split(/[\\/]/).pop() || pathName(url);
+  if (s.torrents && (extOf(fname) === "torrent" || /^application\/x-bittorrent/i.test(item.mime || "")))
+    return true;                                   // tiny, but PyDM opens it as a torrent
   if (size > 0 && size < s.minSizeKB * 1024 && !always) return false;
   if (always) return true;
   const name = (item.filename || "").split(/[\\/]/).pop() || pathName(url);
@@ -237,11 +241,15 @@ B.runtime.onMessage.addListener((msg, sender, reply) => {
       if (msg?.type === "video-button") {
         const cands = (msg.candidates || []).filter((c) => typeof c?.url === "string").slice(0, 10);
         reply(await sendMedia(sender.tab.id, sender.tab.url, sender.tab.title, cands));
+      } else if (msg?.type === "magnet" && typeof msg.url === "string" && /^magnet:\?/i.test(msg.url)) {
+        const s = await settings();
+        if (!s.torrents || !s.catchEnabled || siteMatch(hostOf(sender.tab.url), s.neverSites)) reply({ ok: false, skip: true });
+        else reply(await post("/add", { url: msg.url.slice(0, 8192), referrer: sender.tab.url }));
       } else if (msg?.type === "settings") {
         const s = await settings();
         const off = siteMatch(hostOf(sender.tab.url), s.neverSites);
         reply({ videoButton: s.videoButton && !off, xray: s.xray && !off,
-                exts: s.exts });
+                exts: s.exts, torrents: s.torrents && s.catchEnabled && !off });
       } else if (msg?.type === "xray" && typeof msg.url === "string") {
         reply(await xray(msg.url.slice(0, 8192), sender.tab.url));
       } else if (msg?.type === "xray-download" && typeof msg.url === "string") {

@@ -71,6 +71,15 @@ class History:
                 return {"filename": row[0], "path": row[1], "finished": row[2], "size": row[3]}
         return None
 
+    def last_hash(self, url):
+        """The most recent recorded fingerprint for this exact link."""
+        rows = self._rows("SELECT sha256, size, finished, filename FROM downloads WHERE url=? "
+                          "AND sha256 IS NOT NULL ORDER BY finished DESC LIMIT 1", (_norm(url),))
+        if not rows:
+            return None
+        return {"sha256": rows[0][0], "size": rows[0][1], "finished": rows[0][2],
+                "filename": rows[0][3]}
+
     def find_hash(self, sha256, exclude_path=None):
         for row in self._rows("SELECT filename, path, finished FROM downloads WHERE sha256=? "
                               "ORDER BY finished DESC LIMIT 10", (sha256,)):

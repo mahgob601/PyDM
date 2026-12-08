@@ -33,11 +33,11 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from . import checksums, ftp, media, postprocess, security
+from . import checksums, ftp, heal, media, postprocess, security, torrent
 from .bandwidth import Governor
 from . import netlines
 from .log import log, safe_url
-from .util import (APP_DIR, DEFAULT_UA, content_disposition_filename, SETTINGS_FILE, STATE_FILE, TEMP_SUFFIX, category_for,
+from .util import (APP_DIR, DEFAULT_UA, is_private_host, content_disposition_filename, SETTINGS_FILE, STATE_FILE, TEMP_SUFFIX, category_for,
                    describe_error, ext_of, filename_from_url, is_inside, safe_filename,
                    human_size, unique_path)
 
@@ -52,7 +52,9 @@ STALL_SECONDS = 10            # (almost) no bytes this long: reconnect them all
 PREVIEW_EXTRA = 2             # connections the preview player may add (seek + MP4 index)
 PREVIEW_NEAR = 4 * 2**20      # player wants data this close to a connection: let it arrive
 STALL_MIN_BYTES = 64 * 1024   # less than this in STALL_SECONDS counts as stalled (trickling)
-RUNNING_STATES = ("Connecting", "Downloading", "Verifying", "Extracting", "Merging")
+RUNNING_STATES = ("Connecting", "Downloading", "Verifying", "Extracting", "Merging",
+                  "Getting info", "Checking", "Waiting for VPN", "Repairing",
+                  "Checking pieces")
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 _SECRET_HEADERS = {"authorization", "cookie", "proxy-authorization"}
 _FORBIDDEN_HEADERS = {"host", "content-length", "range", "transfer-encoding", "connection",
@@ -69,6 +71,14 @@ DEFAULT_SETTINGS = {
     "max_active": 3,
     "speed_limit_kbps": 0,
     "proxy": "",
+    "self_heal": True,               # find damaged parts and fetch only those again
+    "torrent_vpn_only": False,       # torrents pause unless a VPN is connected (and bind to it)
+    "torrent_seed_ratio": 1.0,       # stop sharing after uploading this × the size (0 = off)
+    "torrent_seed_minutes": 60,      # …or after this long (0 = no time limit)
+    "torrent_upload_kbps": 0,        # 0 = unlimited
+    "torrent_upnp": False,           # open a port on the router (faster, less private)
+    "torrent_port": 0,               # 0 = random
+    "torrent_warned": False,         # the one-time "your IP is visible" note was shown
     "transcribe_auto": False,        # make finished videos searchable (offline speech-to-text)
     "transcribe_model": "base",
     "transcribe_language": "auto",
@@ -290,7 +300,7 @@ def probe_url(url, headers, opener, timeout=30):
             name += ext
     return {"final_url": final, "total": total, "resumable": resumable, "name": name,
             "raw_name": raw, "etag": h.get("ETag"), "last_modified": h.get("Last-Modified"),
-            "type": h.get_content_type()}
+            "type": h.get_content_type(), "link": h.get("Link"), "digest": h.get("Digest")}
 
 
 def validator_of(info):
@@ -587,7 +597,8 @@ class Download:
                "finished", "source", "checksum_algo", "checksum_value", "speed_limit_kbps",
                "sha256", "security", "url_refreshed", "mirrors", "sequential", "extract",
                "extracted_to", "retry_at", "auto_retries", "kind", "parent_id", "children",
-               "media", "hls", "hls_total", "hls_done", "bytes_done", "elapsed")
+               "media", "hls", "hls_total", "hls_done", "bytes_done", "elapsed", "torrent",
+               "pieces", "healed")
 
     def __init__(self, url, save_dir=None, filename=None, referrer=None, cookies=None,
                  connections=8, manager=None, source="manual", checksum=None,
@@ -633,6 +644,9 @@ class Download:
         self.parent_id = parent_id
         self.children = []
         self.media = media                    # page_url, title, format ids, op …
+        self.torrent = None                   # torrents: ih, magnet, files, seeding …
+        self.pieces = None                    # published piece fingerprints (metalink)
+        self.healed = []                      # what self-healing repaired
         self.hls = None
         self.hls_total = 0
         self.hls_done = 0
@@ -669,6 +683,8 @@ class Download:
     # ---------------------------------------------------------------- state
     @property
     def temp_path(self):
+        if self.kind == "torrent":            # libtorrent writes the real files in place
+            return torrent.main_file_path(self)
         return self.path + TEMP_SUFFIX if self.path else None
 
     def kids(self):
@@ -680,7 +696,7 @@ class Download:
     def downloaded(self):
         if self.kind == "media":
             return sum(k.downloaded for k in self.kids())
-        if self.kind in ("hls", "ytdlp"):
+        if self.kind in ("hls", "ytdlp", "torrent"):
             return self.bytes_done
         with self.lock:
             return sum(s.done for s in self.segments)
@@ -744,6 +760,10 @@ class Download:
     def set_speed_limit(self, kbps):
         self.speed_limit_kbps = max(0, int(kbps or 0))
         self.limiter.set_rate(self.speed_limit_kbps * 1024)
+        if self.kind == "torrent" and self.manager and self.manager._torrents:
+            h = self.manager._torrents.handles.get(self.id)
+            if h is not None and h.is_valid():
+                h.set_download_limit(self.speed_limit_kbps * 1024)
 
     def to_dict(self):
         data = {k: getattr(self, k) for k in self.PERSIST}
@@ -928,6 +948,10 @@ class Download:
                     results[u] = (None, "no resume support")
                 elif mi["total"] != self.total:
                     results[u] = (None, "different file size")
+                elif self._heal_on() and heal.same_data(
+                        self._range_fetcher(), self._plain_fetcher(mi["final_url"]),
+                        self.total) is False:
+                    results[u] = (None, "serves different data")
                 else:
                     results[u] = (Source(u, mi["final_url"], validator_of(mi)), "ok")
             except Exception as e:  # noqa: BLE001
@@ -967,6 +991,9 @@ class Download:
                 self._run_hls()
             elif self.kind == "ytdlp":
                 self._run_ytdlp()
+            elif self.kind == "torrent":
+                if torrent.run(self):
+                    torrent.finalize(self)
             else:
                 self._transfer_file()
             if self._abort:
@@ -983,7 +1010,8 @@ class Download:
             self.status = "Error"
             self.error = ("Disk is full — free some space, then resume" if disk_full(e)
                           else describe_local_error(e) if isinstance(e, LocalFileError)
-                          else (str(e) if isinstance(e, (IncompleteError, media.MediaError))
+                          else (str(e) if isinstance(e, (IncompleteError, media.MediaError,
+                                                         torrent.TorrentError))
                                 else describe_error(e)))
             self.err_transient = is_transient(e)
             s = self._settings()
@@ -1065,9 +1093,12 @@ class Download:
             with self.lock:
                 for s in self.segments:
                     s.failed = s.active = False
+            self._check_resume(info)
         if self.url_refreshed:
             self.etag, self.last_modified = info["etag"], info["last_modified"]
         self.url_refreshed = False
+        if not can_continue:
+            self._find_fingerprints(info)
         self.status = "Downloading"
         self._save()
         if self.resumable:
@@ -1075,6 +1106,8 @@ class Download:
             self.writer = FileWriter(self.temp_path)
             try:
                 self._run_segmented()
+                if not self._halted() and not self.stop_event.is_set():
+                    self._heal()
             finally:
                 self.writer.close()
                 self.writer = None
@@ -1090,6 +1123,176 @@ class Download:
         if not complete:
             raise IncompleteError(self.error or "Download incomplete")
         self._finalize()
+
+    # ---------------------------------------------------------------- self-healing
+    def _heal_on(self):
+        return self._settings().get("self_heal", True) and \
+            urllib.parse.urlsplit(self.final_url).scheme in ("http", "https")
+
+    def _range_fetcher(self, url=None):
+        url = url or self.final_url
+        headers = self._headers_for(url)
+        if self.etag or self.last_modified:
+            headers["If-Range"] = self.etag or self.last_modified
+        opener = self._opener()
+        return lambda a, n: heal.fetch_range(opener, url, headers, a, n)
+
+    def _plain_fetcher(self, url):
+        headers, opener = self._headers_for(url), self._opener()
+        return lambda a, n: heal.fetch_range(opener, url, headers, a, n)
+
+    def _check_resume(self, info):
+        """Resuming: make sure the last bytes written before the stop really are right."""
+        if not self._heal_on() or not info.get("resumable"):
+            return
+        with self.lock:
+            segs = [s for s in self.segments if s.done > 0]
+        n = heal.check_resume(self.temp_path, segs, self._range_fetcher())
+        if n:
+            self.healed.append({"what": "resume", "bytes": n})
+
+    def _find_fingerprints(self, info):
+        self.pieces = None
+        if not self._heal_on() or not info.get("resumable") or (self.total or 0) < 8 << 20:
+            return
+        dg = heal.digest_header(info.get("digest"))
+        try:
+            found = heal.find_pieces(self.final_url, self.filename, self._opener(),
+                                     {"User-Agent": self._settings().get("user_agent")
+                                      or DEFAULT_UA}, info.get("link"), self.total)
+        except Exception:  # noqa: BLE001
+            found = None
+        if found:
+            self.pieces = {k: found[k] for k in ("algo", "length", "hashes", "source")
+                           if k in found}
+            if found.get("file_hash"):
+                self.pieces["file_hash"] = list(found["file_hash"])
+        if dg:
+            self.pieces = dict(self.pieces or {}, file_hash=list(dg), source=self.pieces.get(
+                "source") if self.pieces else "server (Digest header)")
+        if self.pieces:
+            log.info("self-heal: %s for %s", "piece fingerprints" if self.pieces.get("hashes")
+                     else "file fingerprint", self.filename)
+
+    def _reopen(self, bad):
+        """Mark byte ranges to be downloaded again (everything else stays done)."""
+        bad = heal.merge(bad)
+        new, pos = [], 0
+        for a, b in bad:
+            if a > pos:
+                new.append(Segment(pos, a - 1, a - pos))
+            new.append(Segment(a, b))
+            pos = b + 1
+        if pos < self.total:
+            new.append(Segment(pos, self.total - 1, self.total - pos))
+        with self.lock:
+            self.segments = new
+        return sum(b - a + 1 for a, b in bad)
+
+    def _refetch(self, bad, why):
+        n = self._reopen(bad)
+        log.warning("self-heal: %s — fetching %s again (%d part%s)", why, human_size(n),
+                    len(bad), "s" if len(bad) != 1 else "")
+        self.status = "Repairing"
+        self._run_segmented()
+        self.status = "Downloading"
+        return n
+
+    def _expected_hash(self):
+        if self.checksum_algo:
+            return self.checksum_algo, self.checksum_value.lower().strip()
+        fh = (self.pieces or {}).get("file_hash")
+        return (fh[0], fh[1]) if fh else None
+
+    def _heal(self):
+        """After the last byte: check the fingerprints we have; fetch damaged parts again."""
+        if not self._heal_on() or not self.total or not self.resumable:
+            return
+        path = self.temp_path
+        for _ in range(3):
+            if self._halted():
+                return
+            bad, why = None, ""
+            if (self.pieces or {}).get("hashes"):
+                self.status = "Checking pieces"
+                bad = heal.bad_pieces(path, self.pieces, cancel=self._halted)
+                why = "piece fingerprints don't match"
+            elif self.filename.lower().endswith(".zip"):
+                self.status = "Checking pieces"
+                bad = heal.bad_zip_ranges(path, cancel=self._halted)
+                why = "files inside the zip failed their CRC check"
+            if not bad:
+                break
+            n = self._refetch(bad, why)
+            self.healed.append({"what": "pieces" if "piece" in why else "zip", "bytes": n,
+                                "parts": len(bad)})
+        exp = self._expected_hash()
+        if not exp or any(h.get("what") == "redo" for h in self.healed):
+            self.status = "Downloading"
+            return
+        self.status = "Checking pieces"
+        got = security.compute_hashes(path, [exp[0]])[exp[0]]
+        if got == exp[1]:
+            self.status = "Downloading"
+            return
+        # no way to tell which part is wrong: download it all once more and compare
+        bad_copy = path + ".bad"
+        try:
+            self.writer.close()
+            os.replace(path, bad_copy)
+            with open(path, "wb"):
+                pass
+            make_sparse(path)
+            with open(path, "r+b") as f:
+                f.truncate(self.total)
+            self.writer = FileWriter(path)
+            n = self._refetch([(0, self.total - 1)], "the checksum doesn't match")
+            if self._halted():
+                os.replace(bad_copy, path)
+                return
+            diff = heal.compare_files(bad_copy, path)
+            self.healed.append({"what": "redo", "bytes": n, "blocks": diff[:50],
+                                "differed": len(diff)})
+        finally:
+            if os.path.exists(bad_copy):
+                try:
+                    os.remove(bad_copy)
+                except OSError:
+                    pass
+        self.status = "Downloading"
+
+    def _heal_findings(self, hashes, published):
+        out = []
+        exp = (self.checksum_algo, (self.checksum_value or "").lower().strip()) \
+            if self.checksum_algo else (published[:2] if published else None)
+        matches = bool(exp) and hashes.get(exp[0]) == exp[1]
+        for h in self.healed:
+            n = human_size(h.get("bytes") or 0)
+            if h["what"] == "resume":
+                out.append(security.finding(
+                    "info", f"Self-healing: {n} written just before the last stop didn't "
+                            "match the server, so PyDM downloaded that part again."))
+            elif h["what"] in ("pieces", "zip"):
+                src = "the website's piece fingerprints" if h["what"] == "pieces" else \
+                    "the zip's own CRC checks"
+                out.append(security.finding(
+                    "info", f"Self-healing: {h.get('parts', 1)} damaged part"
+                            f"{'s' if h.get('parts', 1) != 1 else ''} ({n}) failed {src} and "
+                            "were downloaded again."))
+            elif h["what"] == "redo":
+                where = ", ".join(human_size(b) for b in h.get("blocks", [])[:3])
+                out.append(security.finding(
+                    "info" if matches else "caution",
+                    f"Self-healing: the first copy failed its checksum ({h.get('differed', 0)} "
+                    f"MB differed{', at ' + where if where else ''}), so PyDM downloaded it "
+                    "again" + (" — this copy matches." if matches else ", but it still doesn't "
+                                                                       "match.")))
+        if (self.pieces or {}).get("hashes") and not any(h["what"] == "redo"
+                                                         for h in self.healed):
+            out.append(security.finding(
+                "info", f"Every piece matched the website's published fingerprints "
+                        f"({len(self.pieces['hashes'])} pieces)."))
+        return out
 
     def _reserve_path(self):
         """For stream/merge jobs: pick the final path once and reserve it."""
@@ -1236,7 +1439,10 @@ class Download:
         settings = self._settings()
 
         published = None
-        if (not self.checksum_algo and settings.get("auto_checksum", True) and self.kind == "file"
+        if not self.checksum_algo and (self.pieces or {}).get("file_hash"):
+            fh = self.pieces["file_hash"]
+            published = (fh[0], fh[1], self.pieces.get("source") or "metalink")
+        elif (not self.checksum_algo and settings.get("auto_checksum", True) and self.kind == "file"
                 and urllib.parse.urlsplit(self.final_url).scheme in ("http", "https")):
             try:
                 published = checksums.lookup(self.final_url, self.filename, self._opener(),
@@ -1273,11 +1479,22 @@ class Download:
                 findings.insert(0, security.finding(
                     "danger", f"The website publishes a different {algo.upper()} ({where}) — "
                               "the file is corrupted or was tampered with."))
+        findings += self._heal_findings(hashes, published)
         if len(self.sources) > 1 and not self.checksum_algo and not published:
             findings.append(security.finding(
                 "info", "Downloaded from several mirrors — add a checksum to prove they all "
                         "served identical data."))
         hist = self.manager.history if self.manager else None
+        if hist and self.kind == "file":
+            prev = hist.last_hash(self.url)
+            if prev and prev["sha256"] and prev["sha256"] != self.sha256 and \
+                    prev["size"] == self.total and not (published and
+                                                        hashes[published[0]] == published[1]):
+                when = time.strftime("%d %b %Y", time.localtime(prev["finished"]))
+                findings.insert(0, security.finding(
+                    "caution", f"This link gave you a different file on {when} — same name and "
+                               "size, different contents. If you didn't expect an update, the "
+                               "website may have been tampered with."))
         if hist:
             dup = hist.find_hash(self.sha256, exclude_path=final)
             if dup:
@@ -1849,6 +2066,11 @@ class Download:
 
 
 # --------------------------------------------------------------------------- manager
+def torrent_category(name):
+    cat = category_for(name)
+    return cat if cat != "Other" else "Torrents"
+
+
 class Manager:
     def __init__(self, persist=True):
         self.persist = persist
@@ -1871,6 +2093,7 @@ class Manager:
                 self.history = History()
             except Exception:  # noqa: BLE001
                 self.history = None
+        self._torrents = None
         self.governor = Governor(self.settings, self.total_speed)
         self._applied_limit = None
         self.bandwidth_reason = ""
@@ -1916,6 +2139,82 @@ class Manager:
         if lim != self._applied_limit:
             self._applied_limit = lim
             self.limiter.set_rate(lim)
+            if self._torrents:
+                self._torrents.set_download_limit(lim or 0)
+
+    # ------------------------------------------------------------------ torrents
+    def torrent_session(self):
+        with self.lock:
+            if self._torrents is None:
+                self._torrents = torrent.TorrentSession(self)
+                self._torrents.set_download_limit(self._applied_limit or 0)
+            return self._torrents
+
+    def find_torrent(self, ih):
+        with self.lock:
+            return next((d for d in self.downloads
+                         if d.kind == "torrent" and (d.torrent or {}).get("ih") == ih), None)
+
+    def add_torrent(self, source, save_dir=None, files=None, start=True, source_tag="manual",
+                    sequential=False, source_url=None, peers=None, magnet=None):
+        """source: a magnet link, the bytes of a .torrent file, or an lt.torrent_info."""
+        if not torrent.available():
+            raise torrent.TorrentError("Torrent support isn't installed")
+        info = {"files": None if files is None else sorted(set(int(i) for i in files)),
+                "peer_hints": list(peers or []), "seeding": False}
+        if isinstance(source, str):
+            if not torrent.is_magnet(source):
+                raise torrent.TorrentError("That isn't a magnet link")
+            ih = torrent.magnet_hash(source)
+            if not ih:
+                raise torrent.TorrentError("That magnet link has no valid info-hash")
+            info.update(ih=ih, magnet=source[:8192])
+            name = torrent.magnet_name(source) or ih
+            url = source[:8192]
+            pe = [urllib.parse.unquote(p) for p in re.findall(r"x\.pe=([^&]+)", source)][:20]
+            # peer hints must not point into your own network (a link from a web page could
+            # otherwise make PyDM knock on devices at home)
+            info["peer_hints"] += [p for p in pe if torrent.TEST_LOCAL or
+                              not is_private_host(p.rpartition(":")[0].strip("[]"))]
+            ti = None
+        else:
+            ti = source if not isinstance(source, (bytes, bytearray)) else \
+                torrent.parse_torrent(bytes(source))
+            ih = torrent._hash_of(ti)
+            info["ih"] = ih
+            name = ti.name()
+            url = f"magnet:?xt=urn:btih:{ih}&dn={urllib.parse.quote(name)}"
+            info["magnet"] = magnet[:8192] if magnet and torrent.is_magnet(magnet) else url
+        if source_url:
+            info["source_url"] = source_url
+        old = self.find_torrent(ih)
+        if old:
+            return old
+        save_dir = save_dir or self.dir_for(torrent_category(name))
+        if ti is not None:
+            torrent.check_paths(save_dir, ti)
+            self.torrent_session().save_metadata(ih, ti)
+        d = Download(url, save_dir, torrent.safe_filename(name), manager=self,
+                     source=source_tag, kind="torrent", sequential=sequential, extract=False)
+        d.torrent = info
+        d.auto_dir = False
+        d.path = os.path.join(save_dir, torrent.safe_relpath(name))
+        if ti is not None:
+            files_all = torrent.file_list(ti)
+            d.total = sum(s for i, _, s in files_all if files is None or i in info["files"])
+        d.status = "Queued" if start else "Paused"
+        with self.lock:
+            self.downloads.append(d)
+        self.save()
+        return d
+
+    def stop_sharing(self, d):
+        if d.kind == "torrent" and self._torrents:
+            self._torrents.stop_seeding(d)
+
+    def share_again(self, d):
+        if d.kind == "torrent" and d.status == "Completed":
+            self.torrent_session().seed(d)
 
     def update_settings(self, new):
         self.settings.update(new)
@@ -2106,6 +2405,8 @@ class Manager:
 
     def pause(self, d):
         d.retry_at = None
+        if d.kind == "torrent" and d.status == "Completed":
+            self.stop_sharing(d)
         if d.is_running():
             if d.status not in ("Verifying", "Extracting"):
                 d.stop_event.set()
@@ -2150,6 +2451,14 @@ class Manager:
 
     def remove(self, d, delete_files=False):
         d.stop_event.set()
+        if d.kind == "torrent":
+            if d.thread:
+                d.thread.join(timeout=5)
+            if self._torrents or delete_files:
+                try:
+                    self.torrent_session().drop(d, delete_files)
+                except torrent.TorrentError:
+                    pass
         kids = d.kids() if d.kind == "media" else []
         with self.lock:
             if d in self.downloads:
@@ -2241,6 +2550,9 @@ class Manager:
             d.stop_event.set()
         for d in running:
             d.thread.join(timeout=5)
-            if d.status in ("Connecting", "Downloading", "Paused"):
+            if d.status in ("Connecting", "Downloading", "Paused", "Getting info",
+                            "Checking", "Waiting for VPN"):
                 d.status = "Queued"
+        if self._torrents:
+            self._torrents.shutdown()
         self.save()
